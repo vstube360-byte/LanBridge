@@ -1,0 +1,567 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>LanBridge — Local Wi-Fi Chat &amp; File Transfer</title>
+    <meta
+      name="description"
+      content="Offline-first peer-to-peer local Wi-Fi chat, JSON sync, and file transfer across multiple iOS devices using serverless WebRTC and QR codes."
+    />
+    <meta property="og:title" content="LanBridge — Local Wi-Fi Chat &amp; File Transfer" />
+    <meta
+      property="og:description"
+      content="Offline-first peer-to-peer local Wi-Fi chat, JSON sync, and file transfer across multiple iOS devices using serverless WebRTC and QR codes."
+    />
+    <meta property="og:type" content="website" />
+
+    <!-- PWA & iOS Safari Home Screen Compliance -->
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="LanBridge" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+
+    <link rel="stylesheet" href="/styles.css" />
+
+    <!-- Local offline-cached libraries (zero external CDN calls) -->
+    <script src="/vendor/pako.min.js" defer></script>
+    <script src="/vendor/qrcode.js" defer></script>
+    <script src="/vendor/jsQR.js" defer></script>
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <!-- Top Bar (Single compact row, 3 clean zones) -->
+      <header class="top-bar">
+        <div class="top-bar-inner">
+          <div class="brand-group">
+            <a href="/" class="brand-wordmark">
+              <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                <rect x="14" y="14" width="7" height="7" rx="1.5" />
+                <path d="M14 5a5 5 0 0 1 5 5" stroke-linecap="round" />
+                <path d="M10 19a5 5 0 0 1-5-5" stroke-linecap="round" />
+              </svg>
+              <span>LanBridge</span>
+            </a>
+          </div>
+
+          <div class="status-group" aria-live="polite">
+            <span id="app-status-dot" class="status-indicator status-neutral" aria-hidden="true"></span>
+            <span id="app-status-text" class="status-text">Ready on local device</span>
+          </div>
+
+          <div class="top-actions">
+            <button type="button" id="btn-install-app" class="btn-ghost-sm" hidden>
+              Install App
+            </button>
+            <button type="button" id="btn-open-guide" class="btn-ghost-sm">
+              HTTPS Guide
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Quiet Sub-Strip -->
+      <div class="sub-strip">
+        <div class="sub-strip-inner">
+          <span id="app-offline-badge">Cached · Zero-internet ready</span>
+          <span aria-hidden="true">·</span>
+          <span id="app-wakelock-label">Wake Lock idle</span>
+        </div>
+      </div>
+
+      <main class="main-container">
+        <!-- HOME SCREEN -->
+        <section id="view-home" class="view-section">
+          <div class="home-grid">
+            <div class="home-hero">
+              <p class="eyebrow-text">Serverless WebRTC · Local Wi-Fi Mesh</p>
+              <h1 class="hero-title">Private local chat and file transfer across your devices.</h1>
+              <p class="hero-subtitle">
+                Connect two or more iPhones, iPads, or laptops on the same Wi-Fi network with zero
+                internet access—send messages, JSON payloads, photos, and files directly.
+              </p>
+
+              <div class="identity-card surface-card">
+                <label class="field-label" for="input-display-name">Your Display Name</label>
+                <div class="identity-row">
+                  <div id="home-avatar-preview" class="avatar-circle avatar-self" aria-hidden="true">ME</div>
+                  <input
+                    type="text"
+                    id="input-display-name"
+                    class="text-input"
+                    maxlength="28"
+                    placeholder="e.g., Alex's iPhone"
+                    autocomplete="off"
+                  />
+                </div>
+              </div>
+
+              <div class="role-actions">
+                <button type="button" id="btn-start-host" class="btn-primary role-btn">
+                  <span class="role-btn-top">
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+                    </svg>
+                    <span class="role-btn-title">Host Room</span>
+                  </span>
+                  <span class="role-btn-desc">Create a local room and invite one or multiple users via QR</span>
+                </button>
+                <button type="button" id="btn-start-join" class="btn-secondary role-btn">
+                  <span class="role-btn-top">
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2" stroke-linecap="round" />
+                      <rect x="8" y="8" width="8" height="8" rx="1" />
+                    </svg>
+                    <span class="role-btn-title">Join Room</span>
+                  </span>
+                  <span class="role-btn-desc">Scan or upload a Host QR code to enter an existing room</span>
+                </button>
+              </div>
+            </div>
+
+            <aside class="surface-card handshake-overview" aria-label="How multi-user local sync works">
+              <h2 class="card-title">How Multi-Device Sync Works</h2>
+              <ol class="step-list">
+                <li>
+                  <span class="step-num">01</span>
+                  <div>
+                    <strong class="step-heading">Create a room on the Host device</strong>
+                    <p class="step-copy">
+                      Grants camera permission early so iOS Safari reveals local LAN IPv4 addresses,
+                      then generates an encrypted-channel Offer QR.
+                    </p>
+                  </div>
+                </li>
+                <li>
+                  <span class="step-num">02</span>
+                  <div>
+                    <strong class="step-heading">Connect one or multiple guests</strong>
+                    <p class="step-copy">
+                      Each guest scans or uploads the Offer QR and shows their Answer QR. The Host
+                      can tap <strong>Add User</strong> anytime to invite more devices.
+                    </p>
+                  </div>
+                </li>
+                <li>
+                  <span class="step-num">03</span>
+                  <div>
+                    <strong class="step-heading">Chat, inspect JSON, and transfer files</strong>
+                    <p class="step-copy">
+                      Message everyone in the room or send private direct messages and chunked files
+                      at full local Wi-Fi speed.
+                    </p>
+                  </div>
+                </li>
+              </ol>
+            </aside>
+          </div>
+        </section>
+
+        <!-- JOIN SCREEN (GUEST) -->
+        <section id="view-join" class="view-section" hidden>
+          <div class="view-header">
+            <button type="button" id="btn-join-back" class="btn-back">
+              &larr; Leave
+            </button>
+            <h1 class="view-title">Join Local Room</h1>
+          </div>
+
+          <!-- Step 1: Scan Offer QR -->
+          <div id="join-step-scan" class="handshake-layout">
+            <div class="surface-card scanner-card">
+              <div class="scanner-header">
+                <div>
+                  <h2 class="card-title">Step 1 · Scan Host Offer QR</h2>
+                  <p id="join-scan-status" class="meta-line">Starting rear camera...</p>
+                </div>
+              </div>
+
+              <div class="video-viewport">
+                <video id="join-scan-video" playsinline webkit-playsinline autoplay muted></video>
+                <div class="scan-reticle" aria-hidden="true"></div>
+              </div>
+
+              <button type="button" id="btn-join-upload-qr" class="btn-secondary btn-sm">
+                Upload Offer QR Image Instead
+              </button>
+              <input type="file" id="join-qr-file-input" accept="image/*" hidden />
+            </div>
+
+            <div class="surface-card fallback-card">
+              <h3 class="card-subtitle">Paste Offer Code Fallback</h3>
+              <p class="card-copy">
+                If scanning is difficult, paste the compressed Offer code from the Host device.
+              </p>
+              <label class="field-label" for="join-offer-paste">Host Offer Code</label>
+              <textarea
+                id="join-offer-paste"
+                class="code-box"
+                rows="4"
+                placeholder="Paste LB1:... offer code from Host"
+              ></textarea>
+              <button type="button" id="btn-join-apply-paste" class="btn-secondary btn-sm">
+                Generate Answer QR
+              </button>
+            </div>
+          </div>
+
+          <!-- Step 2: Show Answer QR -->
+          <div id="join-step-qr" class="handshake-layout" hidden>
+            <div class="surface-card qr-card">
+              <div class="qr-card-header">
+                <h2 class="card-title">Step 2 · Show Answer QR to Host</h2>
+                <p id="join-qr-meta" class="meta-line tabular-nums">Preparing Answer QR...</p>
+              </div>
+
+              <div class="qr-frame">
+                <canvas id="join-qr-canvas" aria-label="WebRTC Answer QR Code"></canvas>
+              </div>
+
+              <p class="card-copy">
+                Keep this screen open. Once the Host scans or applies this Answer, the room opens
+                automatically.
+              </p>
+
+              <div class="card-footer-actions">
+                <button type="button" id="btn-join-save-qr" class="btn-secondary btn-sm">
+                  Save Answer QR Image
+                </button>
+              </div>
+            </div>
+
+            <div class="surface-card fallback-card">
+              <h3 class="card-subtitle">Copy Answer Code Fallback</h3>
+              <p class="card-copy">
+                If the Host is using manual paste or image upload, share this Answer code.
+              </p>
+              <label class="field-label" for="join-answer-text">Your Answer Code</label>
+              <textarea id="join-answer-text" class="code-box" rows="4" readonly></textarea>
+              <button type="button" id="btn-copy-answer" class="btn-secondary btn-sm">
+                Copy Answer Code
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- CONNECTED MULTI-USER CHAT & FILE TRANSFER WORKSPACE -->
+        <section id="view-sync" class="view-section workspace-section" hidden>
+          <div class="workspace-shell surface-card">
+            <!-- Mobile Roster Backdrop -->
+            <div id="roster-backdrop" class="roster-backdrop" hidden></div>
+
+            <!-- Left Sidebar: Channels & Multi-User Roster -->
+            <aside id="workspace-sidebar" class="workspace-sidebar" aria-label="Room participants">
+              <div class="sidebar-top">
+                <div>
+                  <h2 class="sidebar-title">Local Wi-Fi Room</h2>
+                  <p id="sidebar-peer-count" class="meta-line tabular-nums">1 device online</p>
+                </div>
+                <button type="button" id="btn-close-roster" class="btn-ghost-sm mobile-only">
+                  Done
+                </button>
+              </div>
+
+              <div id="host-add-user-wrap" class="sidebar-cta-wrap" hidden>
+                <button type="button" id="btn-open-add-user" class="btn-primary btn-sm">
+                  + Add User via QR
+                </button>
+              </div>
+
+              <div class="sidebar-section">
+                <div class="sidebar-label">Channels</div>
+                <button type="button" id="btn-channel-all" class="roster-row is-selected">
+                  <span class="avatar-circle avatar-room" aria-hidden="true">#</span>
+                  <span class="roster-info">
+                    <span class="roster-name">Everyone</span>
+                    <span class="roster-sub">Room-wide broadcast</span>
+                  </span>
+                </button>
+              </div>
+
+              <div class="sidebar-section sidebar-roster-scroll">
+                <div class="sidebar-label">Participants</div>
+                <div id="roster-list" class="roster-list"></div>
+              </div>
+
+              <div class="sidebar-bottom">
+                <div class="sidebar-self-row">
+                  <span id="sidebar-self-avatar" class="avatar-circle avatar-self" aria-hidden="true">ME</span>
+                  <div class="roster-info">
+                    <span id="sidebar-self-name" class="roster-name">You</span>
+                    <span id="sidebar-self-role" class="roster-sub">Local device</span>
+                  </div>
+                </div>
+                <div class="sidebar-bottom-actions">
+                  <button type="button" id="btn-clear-messages" class="btn-ghost-sm">Clear Chat</button>
+                  <button type="button" id="btn-disconnect" class="btn-danger-sm">Leave</button>
+                </div>
+              </div>
+            </aside>
+
+            <!-- Right Main Chat & File Transfer Area -->
+            <div class="chat-pane">
+              <div class="chat-header">
+                <div class="chat-header-left">
+                  <button type="button" id="btn-toggle-roster" class="btn-ghost-sm mobile-only">
+                    People (<span id="mobile-roster-count" class="tabular-nums">1</span>)
+                  </button>
+                  <div class="chat-title-group">
+                    <h1 id="chat-target-title" class="chat-title"># Everyone</h1>
+                    <p id="chat-target-sub" class="meta-line">Direct local Wi-Fi channel</p>
+                  </div>
+                </div>
+
+                <div class="chat-header-right">
+                  <div class="segmented-control" role="tablist" aria-label="Filter stream">
+                    <button type="button" id="btn-filter-all" class="seg-btn seg-btn-xs is-active" role="tab">
+                      All
+                    </button>
+                    <button type="button" id="btn-filter-files" class="seg-btn seg-btn-xs" role="tab">
+                      Files
+                    </button>
+                  </div>
+                  <button type="button" id="btn-header-add-user" class="btn-primary btn-xs" hidden>
+                    + Add User
+                  </button>
+                </div>
+              </div>
+
+              <!-- Message & File Feed -->
+              <div id="sync-feed-wrap" class="sync-feed-wrap">
+                <div id="sync-empty-state" class="sync-empty">
+                  <div class="empty-glyph" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                    </svg>
+                  </div>
+                  <p id="sync-empty-title" class="sync-empty-title">Room is ready</p>
+                  <p id="sync-empty-copy" class="card-copy">
+                    Invite participants with "+ Add User" or start sending messages, JSON, and files.
+                  </p>
+                </div>
+                <div id="sync-messages" class="sync-messages" aria-live="polite"></div>
+
+                <div id="drag-overlay" class="drag-overlay" hidden>
+                  <span>Drop files to transfer over local Wi-Fi</span>
+                </div>
+              </div>
+
+              <!-- Composer Dock -->
+              <div class="sync-composer">
+                <div id="dm-target-banner" class="dm-banner" hidden>
+                  <span id="dm-banner-text">Sending direct message</span>
+                  <button type="button" id="btn-dm-switch-all" class="link-btn">
+                    Switch to Everyone
+                  </button>
+                </div>
+
+                <div class="composer-toolbar">
+                  <div class="segmented-control" role="tablist" aria-label="Message format">
+                    <button type="button" id="btn-mode-text" class="seg-btn is-active" role="tab">
+                      Message
+                    </button>
+                    <button type="button" id="btn-mode-json" class="seg-btn" role="tab">
+                      JSON
+                    </button>
+                  </div>
+
+                  <div class="composer-helpers">
+                    <button type="button" id="btn-insert-sample-json" class="btn-ghost-sm" hidden>
+                      Sample JSON
+                    </button>
+                    <button type="button" id="btn-format-json" class="btn-ghost-sm" hidden>
+                      Format
+                    </button>
+                    <button type="button" id="btn-send-file" class="btn-attach">
+                      <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                      <span>Attach File</span>
+                    </button>
+                    <input type="file" id="sync-file-input" multiple hidden />
+                  </div>
+                </div>
+
+                <p id="sync-input-error" class="input-error" hidden></p>
+
+                <div class="composer-row">
+                  <textarea
+                    id="sync-input"
+                    class="composer-input"
+                    rows="1"
+                    placeholder="Message #Everyone..."
+                  ></textarea>
+                  <button type="button" id="btn-send-payload" class="btn-primary send-btn" aria-label="Send message">
+                    <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                      <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <span>Send</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- HOST ADD PARTICIPANT MODAL (Usable for 1st user and every additional user) -->
+      <div id="invite-modal" class="modal-backdrop" hidden>
+        <div class="modal-card modal-card-lg" role="dialog" aria-modal="true" aria-labelledby="invite-modal-title">
+          <div class="modal-header">
+            <div>
+              <h2 id="invite-modal-title" class="card-title">Add Participant via QR</h2>
+              <p id="invite-slot-subtitle" class="meta-line">Creating local Wi-Fi handshake</p>
+            </div>
+            <button type="button" id="btn-close-invite" class="btn-ghost-sm">Close</button>
+          </div>
+
+          <!-- Gathering State -->
+          <div id="invite-step-prep" class="invite-prep">
+            <div class="spinner" aria-hidden="true"></div>
+            <h3 class="card-subtitle">Gathering local network info...</h3>
+            <p class="card-copy">
+              Allow camera access if Safari prompts—this lets iOS expose your local Wi-Fi IPv4
+              address instead of masking it.
+            </p>
+          </div>
+
+          <!-- Step 1: Offer QR + Fallback + Scan Trigger -->
+          <div id="invite-step-qr" class="invite-grid" hidden>
+            <div class="invite-qr-col">
+              <p id="host-qr-meta" class="meta-line tabular-nums">Preparing QR...</p>
+              <div class="qr-frame qr-frame-modal">
+                <canvas id="host-qr-canvas" aria-label="WebRTC Offer QR Code"></canvas>
+              </div>
+              <div id="host-ice-warning" class="notice-box" hidden>
+                Only mDNS <code>.local</code> candidates detected. Verify Camera permission is enabled
+                in Safari or use Copy / Paste fallback.
+              </div>
+              <div class="card-footer-actions">
+                <button type="button" id="btn-host-open-scanner" class="btn-primary btn-full">
+                  Scan Guest Answer QR
+                </button>
+                <div class="secondary-action-row">
+                  <button type="button" id="btn-host-upload-qr" class="btn-secondary btn-sm">
+                    Upload Answer QR
+                  </button>
+                  <button type="button" id="btn-host-save-qr" class="btn-secondary btn-sm">
+                    Save Offer QR
+                  </button>
+                </div>
+                <input type="file" id="host-qr-file-input" accept="image/*" hidden />
+              </div>
+            </div>
+
+            <div class="invite-fallback-col">
+              <h3 class="card-subtitle">Copy / Paste Code Fallback</h3>
+              <p class="card-copy">
+                Share the Offer code if camera scanning is blocked by glare, then paste the guest's
+                Answer code below.
+              </p>
+
+              <label class="field-label" for="host-offer-text">Host Offer Code</label>
+              <textarea id="host-offer-text" class="code-box" rows="3" readonly></textarea>
+              <button type="button" id="btn-copy-offer" class="btn-secondary btn-sm">
+                Copy Offer Code
+              </button>
+
+              <hr class="hairline" />
+
+              <label class="field-label" for="host-answer-paste">Paste Guest Answer Code</label>
+              <textarea
+                id="host-answer-paste"
+                class="code-box"
+                rows="3"
+                placeholder="Paste LB1:... answer code from guest"
+              ></textarea>
+              <button type="button" id="btn-host-apply-paste" class="btn-secondary btn-sm">
+                Connect Guest
+              </button>
+            </div>
+          </div>
+
+          <!-- Step 2: Scan Guest Answer QR -->
+          <div id="invite-step-scan" class="scanner-card" hidden>
+            <div class="scanner-header">
+              <div>
+                <h3 class="card-subtitle">Scan Guest's Answer QR</h3>
+                <p id="host-scan-status" class="meta-line">Starting rear camera...</p>
+              </div>
+              <button type="button" id="btn-host-close-scanner" class="btn-ghost-sm">
+                Back to Offer QR
+              </button>
+            </div>
+
+            <div class="video-viewport">
+              <video id="host-scan-video" playsinline webkit-playsinline autoplay muted></video>
+              <div class="scan-reticle" aria-hidden="true"></div>
+            </div>
+
+            <button type="button" id="btn-host-scan-upload-qr" class="btn-secondary btn-sm">
+              Upload Answer QR Image Instead
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Local HTTPS Setup & Offline Testing Modal -->
+      <div id="guide-modal" class="modal-backdrop" hidden>
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="guide-modal-title">
+          <div class="modal-header">
+            <h2 id="guide-modal-title" class="card-title">Local HTTPS &amp; Offline Testing Guide</h2>
+            <button type="button" id="btn-close-guide" class="btn-ghost-sm">Close</button>
+          </div>
+          <div class="modal-body">
+            <p class="card-copy">
+              iOS Safari requires <strong>HTTPS</strong> for both camera access
+              (<code>getUserMedia</code>) and Service Worker offline caching.
+            </p>
+            <h3 class="guide-heading">1. Serve locally over HTTPS (macOS / Linux)</h3>
+            <pre class="guide-code">brew install mkcert
+mkcert -install
+mkcert 192.168.1.50 localhost  # use your Mac's Wi-Fi IP
+npx http-server dist -S -C 192.168.1.50+1.pem -K 192.168.1.50+1-key.pem -p 8443</pre>
+            <p class="card-copy">
+              Tip: AirDrop the root CA (<code>$(mkcert -CAROOT)/rootCA.pem</code>) to each iPhone,
+              install the profile, and enable it in <em>Settings &rarr; General &rarr; About &rarr;
+              Certificate Trust Settings</em>.
+            </p>
+
+            <h3 class="guide-heading">2. Cache &amp; Go Offline</h3>
+            <ol class="guide-list">
+              <li>Open the HTTPS URL once in Safari on all devices while online.</li>
+              <li>Tap <strong>Share &rarr; Add to Home Screen</strong> on each iOS device.</li>
+              <li>Disconnect your router from the internet while keeping local Wi-Fi active.</li>
+              <li>Launch <strong>LanBridge</strong> from the Home Screen, tap <strong>Host Room</strong> on one device, and invite as many guests as you need via <strong>+ Add User</strong>.</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+
+      <!-- iOS Safari Install Guide Modal -->
+      <div id="ios-install-modal" class="modal-backdrop" hidden>
+        <div class="modal-card modal-card-sm" role="dialog" aria-modal="true" aria-labelledby="ios-install-title">
+          <div class="modal-header">
+            <h2 id="ios-install-title" class="card-title">Install on iPhone or iPad</h2>
+            <button type="button" id="btn-close-ios-install" class="btn-ghost-sm">Close</button>
+          </div>
+          <div class="modal-body">
+            <ol class="guide-list">
+              <li>Tap the <strong>Share</strong> icon in Safari's toolbar.</li>
+              <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
+              <li>Open <strong>LanBridge</strong> from your Home Screen—it is now cached for zero-internet launch.</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+
+      <div id="toast-banner" class="toast-banner" role="status" aria-live="polite" hidden></div>
+    </div>
+  </body>
+</html>

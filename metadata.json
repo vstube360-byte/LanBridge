@@ -1,0 +1,10 @@
+{
+  "name": "Remix LanBridge",
+  "description": "Offline-first local Wi-Fi WebRTC messaging and JSON sync between iOS devices via two-way QR handshake.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
