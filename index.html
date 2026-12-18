@@ -6,12 +6,12 @@
     <title>LanBridge — Local Wi-Fi Chat &amp; File Transfer</title>
     <meta
       name="description"
-      content="Offline-first peer-to-peer local Wi-Fi chat, JSON sync, and file transfer across multiple iOS devices using serverless WebRTC and QR codes."
+      content="Peer-to-peer local Wi-Fi chat, JSON sync, and file transfer across devices using WebRTC mesh and persistent QR rooms."
     />
     <meta property="og:title" content="LanBridge — Local Wi-Fi Chat &amp; File Transfer" />
     <meta
       property="og:description"
-      content="Offline-first peer-to-peer local Wi-Fi chat, JSON sync, and file transfer across multiple iOS devices using serverless WebRTC and QR codes."
+      content="Peer-to-peer local Wi-Fi chat, JSON sync, and file transfer across devices using WebRTC mesh and persistent QR rooms."
     />
     <meta property="og:type" content="website" />
 
@@ -35,7 +35,7 @@
   </head>
   <body>
     <div class="app-shell">
-      <!-- Top Bar (Sleek minimal Re:ANIME-style header) -->
+      <!-- Top Bar (Clean Re:ANIME header) -->
       <header class="top-bar">
         <div class="top-bar-inner">
           <div class="brand-group">
@@ -55,8 +55,11 @@
               <span id="app-status-dot" class="status-indicator status-neutral" aria-hidden="true"></span>
               <span id="app-status-text" class="status-text">Ready on local device</span>
             </div>
-            <button type="button" id="btn-open-guide" class="btn-ghost-sm">
-              HTTPS Guide
+            <button type="button" id="btn-offline-pwa" class="btn-ghost-sm" title="Cache all files for offline PWA launch">
+              <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span id="btn-offline-pwa-label">Load Offline PWA</span>
             </button>
             <button type="button" id="btn-install-app" class="btn-accent-sm" hidden>
               Install App
@@ -66,7 +69,7 @@
       </header>
 
       <div class="app-body">
-        <!-- Sleek Desktop Left Icon Rail (Re:ANIME-inspired) -->
+        <!-- Desktop Left Icon Rail -->
         <aside class="icon-rail" aria-label="Primary navigation">
           <div class="rail-group">
             <button type="button" class="rail-btn is-active" data-nav="home" aria-current="page" title="Home">
@@ -75,13 +78,13 @@
               </svg>
               <span class="rail-label">Home</span>
             </button>
-            <button type="button" class="rail-btn" data-nav="sync" title="Active Room">
+            <button type="button" class="rail-btn" data-nav="sync" title="Room">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
                 <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
               <span class="rail-label">Room</span>
             </button>
-            <button type="button" class="rail-btn" data-nav="files" title="File Transfers">
+            <button type="button" class="rail-btn" data-nav="files" title="Files">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
                 <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke-linecap="round" stroke-linejoin="round" />
                 <path d="M14 2v6h6" stroke-linecap="round" stroke-linejoin="round" />
@@ -102,10 +105,9 @@
         </aside>
 
         <main class="main-container">
-          <!-- HOME / DASHBOARD SCREEN -->
+          <!-- HOME SCREEN (Minimal, fast, zero bloat) -->
           <section id="view-home" class="view-section">
             <div class="home-stage">
-              <!-- Centered Re:ANIME-inspired Cinematic Portal Hero -->
               <div class="portal-hero">
                 <div class="portal-vignette" aria-hidden="true"></div>
 
@@ -119,28 +121,28 @@
                   <span class="portal-wordmark">LAN<span class="brand-accent">BRIDGE</span></span>
                 </div>
 
-                <h1 class="hero-title">Private Local Wi-Fi Chat &amp; File Transfer</h1>
+                <h1 class="hero-title">Peer-to-Peer Local Wi-Fi Rooms</h1>
                 <p class="hero-subtitle">
-                  Direct peer-to-peer rooms across iPhones, iPads, and desktops on the same Wi-Fi with zero internet or cloud servers.
+                  Equal-peer mesh rooms with saved local chat, static Room QR codes, and large file transfers.
                 </p>
 
-                <!-- Active Room Quick Return Banner (shown only while a session is live) -->
+                <!-- Saved / Active Room Resume Bar -->
                 <div id="home-active-session-bar" class="active-session-bar" hidden>
                   <div class="active-session-info">
-                    <span class="active-session-title">Active room running</span>
-                    <span id="home-active-session-meta" class="meta-line tabular-nums">1 device online</span>
+                    <span id="home-active-session-title" class="active-session-title">Saved room ready</span>
+                    <span id="home-active-session-meta" class="meta-line tabular-nums">Reconnecting...</span>
                   </div>
                   <div class="active-session-actions">
                     <button type="button" id="btn-home-return-room" class="btn-primary btn-xs">
                       Open Room
                     </button>
-                    <button type="button" id="btn-home-add-user" class="btn-secondary btn-xs" hidden>
-                      + Add User
+                    <button type="button" id="btn-home-add-user" class="btn-secondary btn-xs">
+                      Room QR
                     </button>
                   </div>
                 </div>
 
-                <!-- Re:ANIME-style Combined Device Identity Bar -->
+                <!-- Device Identity Input -->
                 <div class="identity-bar">
                   <div id="home-avatar-preview" class="avatar-circle avatar-self" aria-hidden="true">ME</div>
                   <label class="sr-only" for="input-display-name">Your Device Name</label>
@@ -149,23 +151,22 @@
                     id="input-display-name"
                     class="identity-bar-input"
                     maxlength="28"
-                    placeholder="Enter your device name (e.g., Alex's iPhone)"
+                    placeholder="Device name (e.g., Alex's iPhone)"
                     autocomplete="off"
                   />
-                  <span class="identity-bar-tag">Device ID</span>
+                  <span class="identity-bar-tag">Peer Name</span>
                 </div>
 
                 <p class="portal-hint">
-                  Local Mesh · Zero-Internet PWA · 16 KB Chunked Transfer
+                  No Host · Equal Mesh · Auto-Saved Locally
                 </p>
 
-                <!-- Iconic Dual CTAs -->
                 <div class="portal-actions">
                   <button type="button" id="btn-start-host" class="btn-primary btn-cta">
                     <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
                       <path d="M12 5v14M5 12h14" stroke-linecap="round" />
                     </svg>
-                    <span>Host Room</span>
+                    <span>Create Room</span>
                   </button>
                   <button type="button" id="btn-start-join" class="btn-secondary btn-cta">
                     <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -177,586 +178,466 @@
                 </div>
               </div>
 
-              <!-- Structured Section: Connection Status & How It Works -->
-              <div class="home-lower-grid">
-                <div class="surface-card connection-card">
-                  <div class="section-heading-row">
-                    <h2 class="section-title">Local Network Readiness</h2>
-                    <span id="home-status-badge" class="status-text-pair">
-                      <span id="home-status-dot" class="status-indicator status-neutral" aria-hidden="true"></span>
-                      <span id="home-status-label">Standby</span>
-                    </span>
-                  </div>
-                  <p id="home-status-detail" class="card-copy">
-                    Devices discover each other directly on your Wi-Fi subnet via a two-way QR SDP exchange.
-                  </p>
-
-                  <dl class="readiness-meta">
-                    <div class="readiness-row">
-                      <dt>Offline Cache</dt>
-                      <dd id="app-offline-badge">Cached · Zero-internet ready</dd>
-                    </div>
-                    <div class="readiness-row">
-                      <dt>Screen Wake Lock</dt>
-                      <dd id="app-wakelock-label">Wake Lock idle</dd>
-                    </div>
-                    <div class="readiness-row">
-                      <dt>Transport</dt>
-                      <dd>WebRTC DataChannel · Local LAN</dd>
-                    </div>
-                  </dl>
+              <!-- Compact 3-Metric Status Strip -->
+              <div class="surface-card home-status-strip">
+                <div class="strip-item">
+                  <span class="strip-label">Connection</span>
+                  <span class="status-text-pair">
+                    <span id="home-status-dot" class="status-indicator status-neutral" aria-hidden="true"></span>
+                    <span id="home-status-label">Standby</span>
+                  </span>
                 </div>
-
-                <div class="surface-card handshake-overview" aria-label="How multi-device local sync works">
-                  <div class="section-heading-row">
-                    <h2 class="section-title">How Local Wi-Fi Sync Works</h2>
-                  </div>
-                  <ol class="step-list">
-                    <li>
-                      <span class="step-num">01</span>
-                      <div>
-                        <strong class="step-heading">Host prepares the room</strong>
-                        <p class="step-copy">
-                          Camera permission lets iOS Safari expose real LAN IPv4 addresses, then generates a compressed Offer QR.
-                        </p>
-                      </div>
-                    </li>
-                    <li>
-                      <span class="step-num">02</span>
-                      <div>
-                        <strong class="step-heading">Two-way QR handshake</strong>
-                        <p class="step-copy">
-                          Each guest scans or uploads the Offer QR and displays an Answer QR. Add more guests anytime with + Add User.
-                        </p>
-                      </div>
-                    </li>
-                    <li>
-                      <span class="step-num">03</span>
-                      <div>
-                        <strong class="step-heading">Direct peer-to-peer stream</strong>
-                        <p class="step-copy">
-                          Broadcast to everyone or message privately, inspect JSON payloads, and send files at full Wi-Fi speed.
-                        </p>
-                      </div>
-                    </li>
-                  </ol>
+                <div class="strip-item">
+                  <span class="strip-label">Offline PWA</span>
+                  <span id="app-offline-badge" class="strip-value">Ready to cache</span>
                 </div>
-              </div>
-
-              <!-- Core Capabilities Row -->
-              <div class="feature-grid" aria-label="Core capabilities">
-                <article class="surface-card feature-card">
-                  <div class="feature-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
-                  </div>
-                  <h3 class="feature-title">Room &amp; Private Messaging</h3>
-                  <p class="feature-copy">
-                    Switch cleanly between room-wide broadcasts and private peer channels, with formatted JSON support and one-tap copy.
-                  </p>
-                </article>
-
-                <article class="surface-card feature-card">
-                  <div class="feature-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke-linecap="round" stroke-linejoin="round" />
-                      <path d="M14 2v6h6M12 18v-6M9 15l3-3 3 3" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
-                  </div>
-                  <h3 class="feature-title">Chunked File Transfers</h3>
-                  <p class="feature-copy">
-                    Drag and drop photos, videos, or archives. Backpressure-aware 16 KB binary chunks keep iOS Safari stable during transfers.
-                  </p>
-                </article>
-
-                <article class="surface-card feature-card">
-                  <div class="feature-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                      <path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0" stroke-linecap="round" stroke-linejoin="round" />
-                      <circle cx="12" cy="20" r="1" fill="currentColor" />
-                    </svg>
-                  </div>
-                  <h3 class="feature-title">Zero-Internet Offline PWA</h3>
-                  <p class="feature-copy">
-                    Every asset and QR library is cached locally by the Service Worker so you can launch from Home Screen without internet.
-                  </p>
-                </article>
+                <div class="strip-item">
+                  <span class="strip-label">Wake Lock</span>
+                  <span id="app-wakelock-label" class="strip-value">Idle</span>
+                </div>
               </div>
             </div>
           </section>
 
-        <!-- JOIN SCREEN (GUEST QR HANDSHAKE) -->
-        <section id="view-join" class="view-section" hidden>
-          <div class="view-header">
-            <div class="view-header-left">
-              <button type="button" id="btn-join-back" class="btn-back">
-                <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                  <path d="M19 12H5M12 19l-7-7 7-7" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
-                <span>Leave</span>
-              </button>
-              <div>
-                <h1 class="view-title">Join Local Room</h1>
-                <p class="meta-line">Two-way QR handshake over local Wi-Fi</p>
-              </div>
-            </div>
-
-            <div class="handshake-stepper" aria-label="Join progress">
-              <span id="join-stepper-1" class="stepper-item is-active">
-                <span class="stepper-num">1</span>
-                <span>Scan Offer</span>
-              </span>
-              <span class="stepper-sep" aria-hidden="true">/</span>
-              <span id="join-stepper-2" class="stepper-item">
-                <span class="stepper-num">2</span>
-                <span>Show Answer</span>
-              </span>
-            </div>
-          </div>
-
-          <!-- Step 1: Scan Offer QR -->
-          <div id="join-step-scan" class="handshake-layout">
-            <div class="surface-card scanner-card">
-              <div class="scanner-header">
-                <div>
-                  <h2 class="card-title">Step 1 · Scan Host Offer QR</h2>
-                  <p id="join-scan-status" class="meta-line">Starting rear camera...</p>
-                </div>
-              </div>
-
-              <div class="video-viewport">
-                <video id="join-scan-video" playsinline webkit-playsinline autoplay muted></video>
-                <div class="scan-reticle" aria-hidden="true">
-                  <span class="reticle-corner rc-tl"></span>
-                  <span class="reticle-corner rc-tr"></span>
-                  <span class="reticle-corner rc-bl"></span>
-                  <span class="reticle-corner rc-br"></span>
-                </div>
-              </div>
-
-              <button type="button" id="btn-join-upload-qr" class="btn-secondary btn-sm">
-                <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
-                <span>Upload Offer QR Image Instead</span>
-              </button>
-              <input type="file" id="join-qr-file-input" accept="image/*" hidden />
-            </div>
-
-            <div class="surface-card fallback-card">
-              <h3 class="card-subtitle">Manual Offer Code Fallback</h3>
-              <p class="card-copy">
-                If camera scanning is obstructed by glare, paste the compressed <code>LB1:</code> Offer code from the Host device.
-              </p>
-              <label class="field-label" for="join-offer-paste">Host Offer Code</label>
-              <textarea
-                id="join-offer-paste"
-                class="code-box"
-                rows="5"
-                placeholder="Paste LB1:... offer code from Host"
-              ></textarea>
-              <button type="button" id="btn-join-apply-paste" class="btn-primary btn-sm">
-                Generate Answer QR
-              </button>
-            </div>
-          </div>
-
-          <!-- Step 2: Show Answer QR -->
-          <div id="join-step-qr" class="handshake-layout" hidden>
-            <div class="surface-card qr-card">
-              <div class="qr-card-header">
-                <h2 class="card-title">Step 2 · Show Answer QR to Host</h2>
-                <p id="join-qr-meta" class="meta-line tabular-nums">Preparing Answer QR...</p>
-              </div>
-
-              <div class="qr-frame">
-                <canvas id="join-qr-canvas" aria-label="WebRTC Answer QR Code"></canvas>
-              </div>
-
-              <p class="card-copy">
-                Keep this screen open. Once the Host scans or applies this Answer, the room opens automatically.
-              </p>
-
-              <div class="card-footer-actions">
-                <button type="button" id="btn-join-save-qr" class="btn-secondary btn-sm">
-                  Save Answer QR Image
-                </button>
-              </div>
-            </div>
-
-            <div class="surface-card fallback-card">
-              <h3 class="card-subtitle">Copy Answer Code Fallback</h3>
-              <p class="card-copy">
-                If the Host is using manual paste or image upload, share this Answer code.
-              </p>
-              <label class="field-label" for="join-answer-text">Your Answer Code</label>
-              <textarea id="join-answer-text" class="code-box" rows="5" readonly></textarea>
-              <button type="button" id="btn-copy-answer" class="btn-secondary btn-sm">
-                Copy Answer Code
-              </button>
-            </div>
-          </div>
-        </section>
-
-        <!-- CONNECTED MULTI-USER CHAT & FILE TRANSFER WORKSPACE -->
-        <section id="view-sync" class="view-section workspace-section" hidden>
-          <!-- Idle Gate when navigating to Active Room before hosting/joining -->
-          <div id="room-idle-gate" class="surface-card empty-gate-card">
-            <div class="empty-glyph" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-            </div>
-            <h1 class="gate-title">No active room yet</h1>
-            <p class="gate-copy">
-              Host a new local Wi-Fi room to generate an invite QR code, or join an existing room hosted by another nearby device.
-            </p>
-            <div class="gate-actions">
-              <button type="button" id="btn-room-host" class="btn-primary">
-                Host Room
-              </button>
-              <button type="button" id="btn-room-join" class="btn-secondary">
-                Join Room
-              </button>
-            </div>
-          </div>
-
-          <div id="workspace-shell" class="workspace-shell surface-card" hidden>
-            <!-- Mobile Roster Backdrop -->
-            <div id="roster-backdrop" class="roster-backdrop" hidden></div>
-
-            <!-- Left Sidebar: Channels & Multi-User Roster -->
-            <aside id="workspace-sidebar" class="workspace-sidebar" aria-label="Room participants">
-              <div class="sidebar-top">
-                <div>
-                  <h2 class="sidebar-title">Local Wi-Fi Room</h2>
-                  <p id="sidebar-peer-count" class="meta-line tabular-nums">1 device online</p>
-                </div>
-                <button type="button" id="btn-close-roster" class="btn-ghost-sm mobile-only">
-                  Done
-                </button>
-              </div>
-
-              <div id="host-add-user-wrap" class="sidebar-cta-wrap" hidden>
-                <button type="button" id="btn-open-add-user" class="btn-primary btn-sm">
-                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-                    <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+          <!-- JOIN SCREEN (Static Room QR / Code OR Direct Offline Offer QR) -->
+          <section id="view-join" class="view-section" hidden>
+            <div class="view-header">
+              <div class="view-header-left">
+                <button type="button" id="btn-join-back" class="btn-back">
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M19 12H5M12 19l-7-7 7-7" stroke-linecap="round" stroke-linejoin="round" />
                   </svg>
-                  <span>Add User via QR</span>
+                  <span>Back</span>
+                </button>
+                <div>
+                  <h1 class="view-title">Join Room</h1>
+                  <p class="meta-line">Scan the Room QR or paste a Room Code / Offline Offer</p>
+                </div>
+              </div>
+
+              <div class="handshake-stepper" aria-label="Join progress">
+                <span id="join-stepper-1" class="stepper-item is-active">
+                  <span class="stepper-num">1</span>
+                  <span>Scan / Enter Code</span>
+                </span>
+                <span class="stepper-sep" aria-hidden="true">/</span>
+                <span id="join-stepper-2" class="stepper-item">
+                  <span class="stepper-num">2</span>
+                  <span>Connect</span>
+                </span>
+              </div>
+            </div>
+
+            <!-- Step 1: Scan QR or Enter Code -->
+            <div id="join-step-scan" class="handshake-layout">
+              <div class="surface-card scanner-card">
+                <div class="scanner-header">
+                  <div>
+                    <h2 class="card-title">Scan Room QR</h2>
+                    <p id="join-scan-status" class="meta-line">Starting rear camera...</p>
+                  </div>
+                </div>
+
+                <div class="video-viewport">
+                  <video id="join-scan-video" playsinline webkit-playsinline autoplay muted></video>
+                  <div class="scan-reticle" aria-hidden="true">
+                    <span class="reticle-corner rc-tl"></span>
+                    <span class="reticle-corner rc-tr"></span>
+                    <span class="reticle-corner rc-bl"></span>
+                    <span class="reticle-corner rc-br"></span>
+                  </div>
+                </div>
+
+                <button type="button" id="btn-join-upload-qr" class="btn-secondary btn-sm">
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <span>Upload QR Image</span>
+                </button>
+                <input type="file" id="join-qr-file-input" accept="image/*" hidden />
+              </div>
+
+              <div class="surface-card fallback-card">
+                <h3 class="card-subtitle">Enter Room Code or Paste Offer</h3>
+                <p class="card-copy">
+                  Paste a permanent <code>LBR1:...</code> Room Code (auto-reconnects anytime) or an offline <code>LB1:...</code> Offer code.
+                </p>
+                <label class="field-label" for="join-offer-paste">Room Code / Offer</label>
+                <textarea
+                  id="join-offer-paste"
+                  class="code-box"
+                  rows="4"
+                  placeholder="LBR1:RM-XXXX-XXXX or LB1:..."
+                ></textarea>
+                <button type="button" id="btn-join-apply-paste" class="btn-primary btn-sm">
+                  Join Room
                 </button>
               </div>
+            </div>
 
-              <div class="sidebar-section">
-                <div class="sidebar-label">Channels</div>
-                <button type="button" id="btn-channel-all" class="roster-row is-selected">
-                  <span class="avatar-circle avatar-room" aria-hidden="true">#</span>
-                  <span class="roster-info">
-                    <span class="roster-name">Everyone</span>
-                    <span class="roster-sub">Room-wide broadcast</span>
-                  </span>
+            <!-- Step 2: Direct Offline Answer QR (shown only for LB1 two-way fallback) -->
+            <div id="join-step-qr" class="handshake-layout" hidden>
+              <div class="surface-card qr-card">
+                <div class="qr-card-header">
+                  <h2 class="card-title">Step 2 · Show Answer QR</h2>
+                  <p id="join-qr-meta" class="meta-line tabular-nums">Preparing Answer QR...</p>
+                </div>
+
+                <div class="qr-frame">
+                  <canvas id="join-qr-canvas" aria-label="WebRTC Answer QR Code"></canvas>
+                </div>
+
+                <p class="card-copy">
+                  Let the other peer scan this Answer QR to establish direct P2P.
+                </p>
+
+                <div class="card-footer-actions">
+                  <button type="button" id="btn-join-save-qr" class="btn-secondary btn-sm">
+                    Save Answer QR
+                  </button>
+                </div>
+              </div>
+
+              <div class="surface-card fallback-card">
+                <h3 class="card-subtitle">Answer Code</h3>
+                <label class="field-label" for="join-answer-text">Copy &amp; Send Back</label>
+                <textarea id="join-answer-text" class="code-box" rows="5" readonly></textarea>
+                <button type="button" id="btn-copy-answer" class="btn-secondary btn-sm">
+                  Copy Answer Code
                 </button>
               </div>
+            </div>
+          </section>
 
-              <div class="sidebar-section sidebar-roster-scroll">
-                <div class="sidebar-label">Participants</div>
-                <div id="roster-list" class="roster-list"></div>
+          <!-- ACTIVE ROOM WORKSPACE -->
+          <section id="view-sync" class="view-section workspace-section" hidden>
+            <!-- Idle Gate -->
+            <div id="room-idle-gate" class="surface-card empty-gate-card">
+              <div class="empty-glyph" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
               </div>
-
-              <div class="sidebar-bottom">
-                <div class="sidebar-self-row">
-                  <span id="sidebar-self-avatar" class="avatar-circle avatar-self" aria-hidden="true">ME</span>
-                  <div class="roster-info">
-                    <span id="sidebar-self-name" class="roster-name">You</span>
-                    <span id="sidebar-self-role" class="roster-sub">Local device</span>
-                  </div>
-                </div>
-                <div class="sidebar-bottom-actions">
-                  <button type="button" id="btn-clear-messages" class="btn-ghost-sm">Clear Chat</button>
-                  <button type="button" id="btn-disconnect" class="btn-danger-sm">Leave</button>
-                </div>
+              <h1 class="gate-title">No saved room open</h1>
+              <p class="gate-copy">
+                Create a room with a permanent QR code or join an existing room. Chat &amp; files are saved locally.
+              </p>
+              <div class="gate-actions">
+                <button type="button" id="btn-room-host" class="btn-primary">
+                  Create Room
+                </button>
+                <button type="button" id="btn-room-join" class="btn-secondary">
+                  Join Room
+                </button>
               </div>
-            </aside>
+            </div>
 
-            <!-- Right Main Chat & File Transfer Area -->
-            <div class="chat-pane">
-              <div class="chat-header">
-                <div class="chat-header-left">
-                  <button type="button" id="btn-toggle-roster" class="btn-ghost-sm mobile-only">
-                    People (<span id="mobile-roster-count" class="tabular-nums">1</span>)
-                  </button>
-                  <div class="chat-title-group">
-                    <h1 id="chat-target-title" class="chat-title"># Everyone</h1>
-                    <p id="chat-target-sub" class="meta-line">Direct local Wi-Fi channel</p>
-                  </div>
-                </div>
+            <div id="workspace-shell" class="workspace-shell surface-card" hidden>
+              <div id="roster-backdrop" class="roster-backdrop" hidden></div>
 
-                <div class="chat-header-right">
-                  <div class="segmented-control" role="tablist" aria-label="Filter stream">
-                    <button type="button" id="btn-filter-all" class="seg-btn seg-btn-xs is-active" role="tab">
-                      All
-                    </button>
-                    <button type="button" id="btn-filter-files" class="seg-btn seg-btn-xs" role="tab">
-                      Files
-                    </button>
+              <!-- Left Sidebar: Room & Mesh Peers -->
+              <aside id="workspace-sidebar" class="workspace-sidebar" aria-label="Room participants">
+                <div class="sidebar-top">
+                  <div>
+                    <h2 id="sidebar-room-title" class="sidebar-title">Mesh Room</h2>
+                    <p id="sidebar-peer-count" class="meta-line tabular-nums">1 peer active</p>
                   </div>
-                  <button type="button" id="btn-header-add-user" class="btn-primary btn-xs" hidden>
-                    + Add User
+                  <button type="button" id="btn-close-roster" class="btn-ghost-sm mobile-only">
+                    Done
                   </button>
                 </div>
-              </div>
 
-              <!-- Message & File Feed -->
-              <div id="sync-feed-wrap" class="sync-feed-wrap">
-                <div id="sync-empty-state" class="sync-empty">
-                  <div class="empty-glyph" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
-                      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" stroke-linecap="round" stroke-linejoin="round" />
+                <div id="host-add-user-wrap" class="sidebar-cta-wrap">
+                  <button type="button" id="btn-open-add-user" class="btn-primary btn-sm">
+                    <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                      <path d="M12 5v14M5 12h14" stroke-linecap="round" />
                     </svg>
-                  </div>
-                  <p id="sync-empty-title" class="sync-empty-title">Room is ready</p>
-                  <p id="sync-empty-copy" class="card-copy">
-                    Invite participants with "+ Add User" or start sending messages, JSON, and files.
-                  </p>
-                </div>
-                <div id="sync-messages" class="sync-messages" aria-live="polite"></div>
-
-                <div id="drag-overlay" class="drag-overlay" hidden>
-                  <span>Drop files to transfer over local Wi-Fi</span>
-                </div>
-              </div>
-
-              <!-- Composer Dock -->
-              <div class="sync-composer">
-                <div id="dm-target-banner" class="dm-banner" hidden>
-                  <div class="dm-banner-left">
-                    <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                      <rect x="3" y="11" width="18" height="11" rx="2" />
-                      <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-                    </svg>
-                    <span id="dm-banner-text">Sending direct message</span>
-                  </div>
-                  <button type="button" id="btn-dm-switch-all" class="link-btn">
-                    Switch to Everyone
+                    <span>Invite / Room QR</span>
                   </button>
                 </div>
 
-                <div class="composer-toolbar">
-                  <div class="segmented-control" role="tablist" aria-label="Message format">
-                    <button type="button" id="btn-mode-text" class="seg-btn is-active" role="tab">
-                      Message
+                <div class="sidebar-section">
+                  <div class="sidebar-label">Channels</div>
+                  <button type="button" id="btn-channel-all" class="roster-row is-selected">
+                    <span class="avatar-circle avatar-room" aria-hidden="true">#</span>
+                    <span class="roster-info">
+                      <span class="roster-name">Everyone</span>
+                      <span class="roster-sub">Room broadcast</span>
+                    </span>
+                  </button>
+                </div>
+
+                <div class="sidebar-section sidebar-roster-scroll">
+                  <div class="sidebar-label">Peers</div>
+                  <div id="roster-list" class="roster-list"></div>
+                </div>
+
+                <div class="sidebar-bottom">
+                  <div class="sidebar-self-row">
+                    <span id="sidebar-self-avatar" class="avatar-circle avatar-self" aria-hidden="true">ME</span>
+                    <div class="roster-info">
+                      <span id="sidebar-self-name" class="roster-name">You</span>
+                      <span id="sidebar-self-role" class="roster-sub">Equal peer</span>
+                    </div>
+                  </div>
+                  <div class="sidebar-bottom-actions">
+                    <button type="button" id="btn-clear-messages" class="btn-ghost-sm">Clear Chat</button>
+                    <button type="button" id="btn-disconnect" class="btn-danger-sm">Leave</button>
+                  </div>
+                </div>
+              </aside>
+
+              <!-- Right Main Chat & File Transfer Area -->
+              <div class="chat-pane">
+                <div class="chat-header">
+                  <div class="chat-header-left">
+                    <button type="button" id="btn-toggle-roster" class="btn-ghost-sm mobile-only">
+                      Peers (<span id="mobile-roster-count" class="tabular-nums">1</span>)
                     </button>
-                    <button type="button" id="btn-mode-json" class="seg-btn" role="tab">
-                      JSON
+                    <div class="chat-title-group">
+                      <h1 id="chat-target-title" class="chat-title"># Everyone</h1>
+                      <p id="chat-target-sub" class="meta-line">Saved local mesh room</p>
+                    </div>
+                  </div>
+
+                  <div class="chat-header-right">
+                    <div class="segmented-control" role="tablist" aria-label="Filter stream">
+                      <button type="button" id="btn-filter-all" class="seg-btn seg-btn-xs is-active" role="tab">
+                        All
+                      </button>
+                      <button type="button" id="btn-filter-files" class="seg-btn seg-btn-xs" role="tab">
+                        Files
+                      </button>
+                    </div>
+                    <button type="button" id="btn-header-add-user" class="btn-primary btn-xs">
+                      Room QR
+                    </button>
+                  </div>
+                </div>
+
+                <div id="sync-feed-wrap" class="sync-feed-wrap">
+                  <div id="sync-empty-state" class="sync-empty">
+                    <div class="empty-glyph" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </div>
+                    <p id="sync-empty-title" class="sync-empty-title">Room ready</p>
+                    <p id="sync-empty-copy" class="card-copy">
+                      Share the static Room QR so devices stay linked and auto-reconnect anytime.
+                    </p>
+                  </div>
+                  <div id="sync-messages" class="sync-messages" aria-live="polite"></div>
+
+                  <div id="drag-overlay" class="drag-overlay" hidden>
+                    <span>Drop files to send over local Wi-Fi</span>
+                  </div>
+                </div>
+
+                <!-- Streamlined Composer Dock -->
+                <div class="sync-composer">
+                  <div id="dm-target-banner" class="dm-banner" hidden>
+                    <div class="dm-banner-left">
+                      <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <rect x="3" y="11" width="18" height="11" rx="2" />
+                        <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                      </svg>
+                      <span id="dm-banner-text">Sending direct message</span>
+                    </div>
+                    <button type="button" id="btn-dm-switch-all" class="link-btn">
+                      Switch to Everyone
                     </button>
                   </div>
 
-                  <div class="composer-helpers">
-                    <button type="button" id="btn-insert-sample-json" class="btn-ghost-sm" hidden>
-                      Sample JSON
-                    </button>
-                    <button type="button" id="btn-format-json" class="btn-ghost-sm" hidden>
-                      Format
-                    </button>
-                    <button type="button" id="btn-send-file" class="btn-attach">
+                  <p id="sync-input-error" class="input-error" hidden></p>
+
+                  <div class="composer-row">
+                    <button type="button" id="btn-send-file" class="btn-attach" title="Attach file">
                       <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                         <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" stroke-linecap="round" stroke-linejoin="round" />
                       </svg>
-                      <span>Attach File</span>
+                      <span>Attach</span>
                     </button>
                     <input type="file" id="sync-file-input" multiple hidden />
+                    <textarea
+                      id="sync-input"
+                      class="composer-input"
+                      rows="1"
+                      placeholder="Message #Everyone..."
+                    ></textarea>
+                    <button type="button" id="btn-send-payload" class="btn-primary send-btn" aria-label="Send message">
+                      <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                        <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                      <span>Send</span>
+                    </button>
                   </div>
                 </div>
+              </div>
+            </div>
+          </section>
 
-                <p id="sync-input-error" class="input-error" hidden></p>
+          <!-- FILE TRANSFERS VIEW -->
+          <section id="view-files" class="view-section" hidden>
+            <div class="page-head">
+              <div>
+                <h1 class="page-title">Files</h1>
+                <p class="meta-line">Disk-backed transfers saved locally across app restarts</p>
+              </div>
+              <div class="page-head-actions">
+                <button type="button" id="btn-files-send" class="btn-primary">
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <span>Send Files</span>
+                </button>
+              </div>
+            </div>
 
-                <div class="composer-row">
-                  <textarea
-                    id="sync-input"
-                    class="composer-input"
-                    rows="1"
-                    placeholder="Message #Everyone..."
-                  ></textarea>
-                  <button type="button" id="btn-send-payload" class="btn-primary send-btn" aria-label="Send message">
-                    <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-                      <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
-                    <span>Send</span>
+            <div class="files-summary surface-card">
+              <div class="summary-stat">
+                <span class="summary-label">Transfers</span>
+                <strong id="files-stat-total" class="summary-value tabular-nums">0</strong>
+              </div>
+              <div class="summary-stat">
+                <span class="summary-label">Completed</span>
+                <strong id="files-stat-completed" class="summary-value tabular-nums">0</strong>
+              </div>
+              <div class="summary-stat">
+                <span class="summary-label">Volume</span>
+                <strong id="files-stat-bytes" class="summary-value tabular-nums">0 B</strong>
+              </div>
+            </div>
+
+            <div class="files-toolbar">
+              <div class="segmented-control" role="tablist" aria-label="Filter file transfers">
+                <button type="button" id="btn-files-filter-all" class="seg-btn is-active" role="tab">
+                  All
+                </button>
+                <button type="button" id="btn-files-filter-in" class="seg-btn" role="tab">
+                  Received
+                </button>
+                <button type="button" id="btn-files-filter-out" class="seg-btn" role="tab">
+                  Sent
+                </button>
+              </div>
+            </div>
+
+            <div id="files-empty-state" class="surface-card empty-gate-card">
+              <div class="empty-glyph" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke-linecap="round" stroke-linejoin="round" />
+                  <path d="M14 2v6h6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </div>
+              <h2 id="files-empty-title" class="gate-title">No files yet</h2>
+              <p id="files-empty-copy" class="gate-copy">
+                Sent and received files appear here and stay saved even if you close the app.
+              </p>
+              <button type="button" id="btn-files-empty-action" class="btn-secondary">
+                Go to Home
+              </button>
+            </div>
+
+            <div id="files-list" class="files-grid" hidden></div>
+          </section>
+
+          <!-- SETTINGS VIEW -->
+          <section id="view-settings" class="view-section" hidden>
+            <div class="page-head">
+              <div>
+                <h1 class="page-title">Settings</h1>
+                <p class="meta-line">Device identity, offline PWA cache, and saved room controls</p>
+              </div>
+            </div>
+
+            <div class="settings-grid">
+              <div class="surface-card settings-card">
+                <h2 class="card-title">Peer Identity</h2>
+                <div class="identity-row settings-identity-row">
+                  <div id="settings-avatar-preview" class="avatar-circle avatar-self" aria-hidden="true">ME</div>
+                  <input
+                    type="text"
+                    id="settings-display-name"
+                    class="text-input"
+                    maxlength="28"
+                    placeholder="e.g., Alex's iPhone"
+                    autocomplete="off"
+                  />
+                </div>
+
+                <dl class="readiness-meta settings-meta">
+                  <div class="readiness-row">
+                    <dt>Room</dt>
+                    <dd id="settings-role-summary">None</dd>
+                  </div>
+                  <div class="readiness-row">
+                    <dt>Status</dt>
+                    <dd id="settings-connection-summary">Ready on local device</dd>
+                  </div>
+                </dl>
+
+                <div id="settings-session-section" class="settings-actions" hidden>
+                  <button type="button" id="btn-settings-clear" class="btn-secondary btn-sm">
+                    Clear Saved Messages
+                  </button>
+                  <button type="button" id="btn-settings-leave" class="btn-danger-sm settings-leave-btn">
+                    Leave &amp; Forget Room
                   </button>
                 </div>
               </div>
-            </div>
-          </div>
-        </section>
 
-        <!-- FILE TRANSFERS VIEW -->
-        <section id="view-files" class="view-section" hidden>
-          <div class="page-head">
-            <div>
-              <h1 class="page-title">File Transfers</h1>
-              <p class="meta-line">Real-time 16 KB chunked transfers across your active local Wi-Fi session</p>
-            </div>
-            <div class="page-head-actions">
-              <button type="button" id="btn-files-send" class="btn-primary">
-                <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
-                <span>Send Files</span>
-              </button>
-            </div>
-          </div>
+              <div class="surface-card settings-card">
+                <h2 class="card-title">Offline PWA</h2>
+                <p class="card-copy">Pre-cache the complete app for offline Home Screen launch.</p>
 
-          <div class="files-summary surface-card">
-            <div class="summary-stat">
-              <span class="summary-label">Total Transfers</span>
-              <strong id="files-stat-total" class="summary-value tabular-nums">0</strong>
-            </div>
-            <div class="summary-stat">
-              <span class="summary-label">Completed</span>
-              <strong id="files-stat-completed" class="summary-value tabular-nums">0</strong>
-            </div>
-            <div class="summary-stat">
-              <span class="summary-label">Total Volume</span>
-              <strong id="files-stat-bytes" class="summary-value tabular-nums">0 B</strong>
-            </div>
-          </div>
-
-          <div class="files-toolbar">
-            <div class="segmented-control" role="tablist" aria-label="Filter file transfers">
-              <button type="button" id="btn-files-filter-all" class="seg-btn is-active" role="tab">
-                All
-              </button>
-              <button type="button" id="btn-files-filter-in" class="seg-btn" role="tab">
-                Incoming
-              </button>
-              <button type="button" id="btn-files-filter-out" class="seg-btn" role="tab">
-                Outgoing
-              </button>
-            </div>
-          </div>
-
-          <div id="files-empty-state" class="surface-card empty-gate-card">
-            <div class="empty-glyph" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke-linecap="round" stroke-linejoin="round" />
-                <path d="M14 2v6h6" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-            </div>
-            <h2 id="files-empty-title" class="gate-title">No file transfers yet</h2>
-            <p id="files-empty-copy" class="gate-copy">
-              Files sent or received in your local Wi-Fi room will appear here with live progress and instant downloads.
-            </p>
-            <button type="button" id="btn-files-empty-action" class="btn-secondary">
-              Go to Home
-            </button>
-          </div>
-
-          <div id="files-list" class="files-grid" hidden></div>
-        </section>
-
-        <!-- SETTINGS VIEW -->
-        <section id="view-settings" class="view-section" hidden>
-          <div class="page-head">
-            <div>
-              <h1 class="page-title">Settings</h1>
-              <p class="meta-line">Device identity, offline PWA status, and workspace preferences</p>
-            </div>
-          </div>
-
-          <div class="settings-grid">
-            <!-- Identity & Session -->
-            <div class="surface-card settings-card">
-              <h2 class="card-title">Device Identity</h2>
-              <p class="card-copy">Set the display name shared with other devices during local handshakes.</p>
-
-              <div class="identity-row settings-identity-row">
-                <div id="settings-avatar-preview" class="avatar-circle avatar-self" aria-hidden="true">ME</div>
-                <input
-                  type="text"
-                  id="settings-display-name"
-                  class="text-input"
-                  maxlength="28"
-                  placeholder="e.g., Alex's iPhone"
-                  autocomplete="off"
-                />
-              </div>
-
-              <dl class="readiness-meta settings-meta">
-                <div class="readiness-row">
-                  <dt>Session Role</dt>
-                  <dd id="settings-role-summary">Not connected</dd>
-                </div>
-                <div class="readiness-row">
-                  <dt>Connection State</dt>
-                  <dd id="settings-connection-summary">Ready on local device</dd>
-                </div>
-              </dl>
-
-              <div id="settings-session-section" class="settings-actions" hidden>
-                <button type="button" id="btn-settings-clear" class="btn-secondary btn-sm">
-                  Clear Room Messages
-                </button>
-                <button type="button" id="btn-settings-leave" class="btn-danger-sm settings-leave-btn">
-                  Leave Active Room
-                </button>
-              </div>
-            </div>
-
-            <!-- Offline & PWA -->
-            <div class="surface-card settings-card">
-              <h2 class="card-title">Offline PWA &amp; Transport</h2>
-              <p class="card-copy">LanBridge caches its shell and QR codecs locally for zero-internet operation.</p>
-
-              <dl class="readiness-meta settings-meta">
-                <div class="readiness-row">
-                  <dt>Service Worker</dt>
-                  <dd id="settings-sw-status">Checking cache...</dd>
-                </div>
-                <div class="readiness-row">
-                  <dt>Network</dt>
-                  <dd id="settings-network-status">Online</dd>
-                </div>
-                <div class="readiness-row">
-                  <dt>Screen Wake Lock</dt>
-                  <dd id="settings-wakelock-status">Idle</dd>
-                </div>
-              </dl>
-
-              <div class="settings-actions">
-                <button type="button" id="btn-settings-install" class="btn-primary btn-sm" hidden>
-                  Install App
-                </button>
-                <button type="button" id="btn-settings-guide" class="btn-secondary btn-sm">
-                  Open Local HTTPS Guide
-                </button>
-              </div>
-            </div>
-
-            <!-- Workspace Preferences -->
-            <div class="surface-card settings-card">
-              <h2 class="card-title">Workspace Preferences</h2>
-              <p class="card-copy">Customize how messages appear inside the room feed.</p>
-
-              <div class="pref-list">
-                <label class="pref-row" for="toggle-auto-scroll">
-                  <div>
-                    <span class="pref-label">Auto-scroll message feed</span>
-                    <span class="pref-desc">Automatically jump to the newest incoming message or file</span>
+                <dl class="readiness-meta settings-meta">
+                  <div class="readiness-row">
+                    <dt>Cache</dt>
+                    <dd id="settings-sw-status">Checking...</dd>
                   </div>
-                  <input type="checkbox" id="toggle-auto-scroll" class="toggle-input" checked />
-                </label>
-
-                <label class="pref-row" for="toggle-compact-bubbles">
-                  <div>
-                    <span class="pref-label">Compact message density</span>
-                    <span class="pref-desc">Tighter vertical spacing between consecutive chat bubbles</span>
+                  <div class="readiness-row">
+                    <dt>Network</dt>
+                    <dd id="settings-network-status">Online</dd>
                   </div>
-                  <input type="checkbox" id="toggle-compact-bubbles" class="toggle-input" />
-                </label>
+                  <div class="readiness-row">
+                    <dt>Wake Lock</dt>
+                    <dd id="settings-wakelock-status">Idle</dd>
+                  </div>
+                </dl>
+
+                <div class="settings-actions">
+                  <button type="button" id="btn-settings-offline" class="btn-primary btn-sm">
+                    Load &amp; Verify Offline Cache
+                  </button>
+                  <button type="button" id="btn-settings-install" class="btn-secondary btn-sm" hidden>
+                    Install App
+                  </button>
+                </div>
+              </div>
+
+              <div class="surface-card settings-card">
+                <h2 class="card-title">Preferences</h2>
+                <div class="pref-list">
+                  <label class="pref-row" for="toggle-auto-scroll">
+                    <div>
+                      <span class="pref-label">Auto-scroll chat</span>
+                      <span class="pref-desc">Jump to newest messages automatically</span>
+                    </div>
+                    <input type="checkbox" id="toggle-auto-scroll" class="toggle-input" checked />
+                  </label>
+
+                  <label class="pref-row" for="toggle-compact-bubbles">
+                    <div>
+                      <span class="pref-label">Compact messages</span>
+                      <span class="pref-desc">Tighter bubble spacing</span>
+                    </div>
+                    <input type="checkbox" id="toggle-compact-bubbles" class="toggle-input" />
+                  </label>
+                </div>
               </div>
             </div>
-          </div>
-        </section>
+          </section>
         </main>
       </div>
 
@@ -790,162 +671,159 @@
         </button>
       </nav>
 
-      <!-- HOST ADD PARTICIPANT MODAL (Usable for 1st user and every additional user) -->
+      <!-- ROOM INVITE MODAL (Permanent Static Room QR + Direct Offline QR Fallback) -->
       <div id="invite-modal" class="modal-backdrop" hidden>
         <div class="modal-card modal-card-lg" role="dialog" aria-modal="true" aria-labelledby="invite-modal-title">
           <div class="modal-header">
             <div>
-              <h2 id="invite-modal-title" class="card-title">Add Participant via QR</h2>
-              <p id="invite-slot-subtitle" class="meta-line">Creating local Wi-Fi handshake</p>
+              <h2 id="invite-modal-title" class="card-title">Room Invite QR</h2>
+              <p id="invite-slot-subtitle" class="meta-line">Permanent Room QR — same code every time</p>
             </div>
             <button type="button" id="btn-close-invite" class="btn-ghost-sm">Close</button>
           </div>
 
-          <div class="modal-stepper" aria-label="Invite steps">
-            <span id="invite-stepper-1" class="stepper-item is-active">
-              <span class="stepper-num">1</span>
-              <span>Prepare</span>
-            </span>
-            <span class="stepper-sep" aria-hidden="true">/</span>
-            <span id="invite-stepper-2" class="stepper-item">
-              <span class="stepper-num">2</span>
-              <span>Share Offer</span>
-            </span>
-            <span class="stepper-sep" aria-hidden="true">/</span>
-            <span id="invite-stepper-3" class="stepper-item">
-              <span class="stepper-num">3</span>
-              <span>Scan Answer</span>
-            </span>
-          </div>
-
-          <!-- Gathering State -->
-          <div id="invite-step-prep" class="invite-prep">
-            <div class="spinner" aria-hidden="true"></div>
-            <h3 class="card-subtitle">Gathering local network candidates...</h3>
-            <p class="card-copy">
-              Allow camera access if Safari prompts—this lets iOS expose your local Wi-Fi IPv4 address instead of masking it.
-            </p>
-            <div class="prep-skeleton" aria-hidden="true">
-              <div class="skel-qr"></div>
-              <div class="skel-lines">
-                <span class="skel-bar"></span>
-                <span class="skel-bar skel-bar-short"></span>
-              </div>
+          <div class="invite-mode-bar">
+            <div class="segmented-control" role="tablist" aria-label="Invite method">
+              <button type="button" id="btn-invite-mode-room" class="seg-btn is-active" role="tab">
+                Static Room QR
+              </button>
+              <button type="button" id="btn-invite-mode-direct" class="seg-btn" role="tab">
+                Offline Direct QR
+              </button>
             </div>
           </div>
 
-          <!-- Step 1: Offer QR + Fallback + Scan Trigger -->
-          <div id="invite-step-qr" class="invite-grid" hidden>
+          <!-- Mode A: Permanent Static Room QR (LBR1:<roomId>) -->
+          <div id="invite-mode-room" class="invite-grid">
             <div class="invite-qr-col">
-              <p id="host-qr-meta" class="meta-line tabular-nums">Preparing QR...</p>
+              <p id="room-qr-meta" class="meta-line tabular-nums">Permanent Room QR</p>
               <div class="qr-frame qr-frame-modal">
-                <canvas id="host-qr-canvas" aria-label="WebRTC Offer QR Code"></canvas>
-              </div>
-              <div id="host-ice-warning" class="notice-box" hidden>
-                Only mDNS <code>.local</code> candidates detected. Verify Camera permission is enabled in Safari or use Copy / Paste fallback.
+                <canvas id="room-qr-canvas" aria-label="Permanent Room QR Code"></canvas>
               </div>
               <div class="card-footer-actions">
-                <button type="button" id="btn-host-open-scanner" class="btn-primary btn-full">
-                  Scan Guest Answer QR
+                <button type="button" id="btn-save-room-qr" class="btn-secondary btn-sm">
+                  Save Room QR Image
                 </button>
-                <div class="secondary-action-row">
-                  <button type="button" id="btn-host-upload-qr" class="btn-secondary btn-sm">
-                    Upload Answer QR
-                  </button>
-                  <button type="button" id="btn-host-save-qr" class="btn-secondary btn-sm">
-                    Save Offer QR
-                  </button>
-                </div>
-                <input type="file" id="host-qr-file-input" accept="image/*" hidden />
               </div>
             </div>
 
             <div class="invite-fallback-col">
-              <h3 class="card-subtitle">Manual Code Fallback</h3>
+              <h3 class="card-subtitle">Same QR &amp; Auto-Reconnect</h3>
               <p class="card-copy">
-                Share the Offer code if camera scanning is blocked by glare, then paste the guest's Answer code below.
+                Anyone scanning this QR joins the room once and keeps this exact room saved. Reopening the app reconnects automatically with zero rescan.
               </p>
-
-              <label class="field-label" for="host-offer-text">Host Offer Code</label>
-              <textarea id="host-offer-text" class="code-box" rows="3" readonly></textarea>
-              <button type="button" id="btn-copy-offer" class="btn-secondary btn-sm">
-                Copy Offer Code
-              </button>
-
-              <hr class="hairline" />
-
-              <label class="field-label" for="host-answer-paste">Paste Guest Answer Code</label>
-              <textarea
-                id="host-answer-paste"
-                class="code-box"
-                rows="3"
-                placeholder="Paste LB1:... answer code from guest"
-              ></textarea>
-              <button type="button" id="btn-host-apply-paste" class="btn-primary btn-sm">
-                Connect Guest
+              <label class="field-label" for="room-code-text">Permanent Room Code</label>
+              <input id="room-code-text" type="text" class="code-box code-input-single" readonly />
+              <button type="button" id="btn-copy-room-code" class="btn-primary btn-sm">
+                Copy Room Code
               </button>
             </div>
           </div>
 
-          <!-- Step 2: Scan Guest Answer QR -->
-          <div id="invite-step-scan" class="scanner-card" hidden>
-            <div class="scanner-header">
-              <div>
-                <h3 class="card-subtitle">Scan Guest's Answer QR</h3>
-                <p id="host-scan-status" class="meta-line">Starting rear camera...</p>
-              </div>
-              <button type="button" id="btn-host-close-scanner" class="btn-ghost-sm">
-                Back to Offer QR
-              </button>
+          <!-- Mode B: Serverless Two-Way Direct QR Fallback (LB1:...) -->
+          <div id="invite-mode-direct" hidden>
+            <div class="modal-stepper" aria-label="Direct QR steps">
+              <span id="invite-stepper-1" class="stepper-item is-active">
+                <span class="stepper-num">1</span>
+                <span>Prepare</span>
+              </span>
+              <span class="stepper-sep" aria-hidden="true">/</span>
+              <span id="invite-stepper-2" class="stepper-item">
+                <span class="stepper-num">2</span>
+                <span>Share Offer</span>
+              </span>
+              <span class="stepper-sep" aria-hidden="true">/</span>
+              <span id="invite-stepper-3" class="stepper-item">
+                <span class="stepper-num">3</span>
+                <span>Scan Answer</span>
+              </span>
             </div>
 
-            <div class="video-viewport">
-              <video id="host-scan-video" playsinline webkit-playsinline autoplay muted></video>
-              <div class="scan-reticle" aria-hidden="true">
-                <span class="reticle-corner rc-tl"></span>
-                <span class="reticle-corner rc-tr"></span>
-                <span class="reticle-corner rc-bl"></span>
-                <span class="reticle-corner rc-br"></span>
+            <div id="invite-step-prep" class="invite-prep">
+              <div class="spinner" aria-hidden="true"></div>
+              <h3 class="card-subtitle">Gathering local candidates...</h3>
+              <div class="prep-skeleton" aria-hidden="true">
+                <div class="skel-qr"></div>
+                <div class="skel-lines">
+                  <span class="skel-bar"></span>
+                  <span class="skel-bar skel-bar-short"></span>
+                </div>
               </div>
             </div>
 
-            <button type="button" id="btn-host-scan-upload-qr" class="btn-secondary btn-sm">
-              Upload Answer QR Image Instead
-            </button>
-          </div>
-        </div>
-      </div>
+            <div id="invite-step-qr" class="invite-grid" hidden>
+              <div class="invite-qr-col">
+                <p id="host-qr-meta" class="meta-line tabular-nums">Preparing QR...</p>
+                <div class="qr-frame qr-frame-modal">
+                  <canvas id="host-qr-canvas" aria-label="Direct Offer QR Code"></canvas>
+                </div>
+                <div id="host-ice-warning" class="notice-box" hidden>
+                  Only mDNS <code>.local</code> candidates detected. Use Copy / Paste fallback if needed.
+                </div>
+                <div class="card-footer-actions">
+                  <button type="button" id="btn-host-open-scanner" class="btn-primary btn-full">
+                    Scan Answer QR
+                  </button>
+                  <div class="secondary-action-row">
+                    <button type="button" id="btn-host-upload-qr" class="btn-secondary btn-sm">
+                      Upload Answer
+                    </button>
+                    <button type="button" id="btn-host-save-qr" class="btn-secondary btn-sm">
+                      Save Offer
+                    </button>
+                  </div>
+                  <input type="file" id="host-qr-file-input" accept="image/*" hidden />
+                </div>
+              </div>
 
-      <!-- Local HTTPS Setup & Offline Testing Modal -->
-      <div id="guide-modal" class="modal-backdrop" hidden>
-        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="guide-modal-title">
-          <div class="modal-header">
-            <h2 id="guide-modal-title" class="card-title">Local HTTPS &amp; Offline Testing Guide</h2>
-            <button type="button" id="btn-close-guide" class="btn-ghost-sm">Close</button>
-          </div>
-          <div class="modal-body">
-            <p class="card-copy">
-              iOS Safari requires <strong>HTTPS</strong> for both camera access
-              (<code>getUserMedia</code>) and Service Worker offline caching.
-            </p>
-            <h3 class="guide-heading">1. Serve locally over HTTPS (macOS / Linux)</h3>
-            <pre class="guide-code">brew install mkcert
-mkcert -install
-mkcert 192.168.1.50 localhost  # use your Mac's Wi-Fi IP
-npx http-server dist -S -C 192.168.1.50+1.pem -K 192.168.1.50+1-key.pem -p 8443</pre>
-            <p class="card-copy">
-              Tip: AirDrop the root CA (<code>$(mkcert -CAROOT)/rootCA.pem</code>) to each iPhone,
-              install the profile, and enable it in <em>Settings &rarr; General &rarr; About &rarr;
-              Certificate Trust Settings</em>.
-            </p>
+              <div class="invite-fallback-col">
+                <h3 class="card-subtitle">Manual Fallback</h3>
+                <label class="field-label" for="host-offer-text">Offer Code</label>
+                <textarea id="host-offer-text" class="code-box" rows="3" readonly></textarea>
+                <button type="button" id="btn-copy-offer" class="btn-secondary btn-sm">
+                  Copy Offer Code
+                </button>
 
-            <h3 class="guide-heading">2. Cache &amp; Go Offline</h3>
-            <ol class="guide-list">
-              <li>Open the HTTPS URL once in Safari on all devices while online.</li>
-              <li>Tap <strong>Share &rarr; Add to Home Screen</strong> on each iOS device.</li>
-              <li>Disconnect your router from the internet while keeping local Wi-Fi active.</li>
-              <li>Launch <strong>LanBridge</strong> from the Home Screen, tap <strong>Host Room</strong> on one device, and invite as many guests as you need via <strong>+ Add User</strong>.</li>
-            </ol>
+                <hr class="hairline" />
+
+                <label class="field-label" for="host-answer-paste">Paste Answer Code</label>
+                <textarea
+                  id="host-answer-paste"
+                  class="code-box"
+                  rows="3"
+                  placeholder="Paste LB1:... answer code"
+                ></textarea>
+                <button type="button" id="btn-host-apply-paste" class="btn-primary btn-sm">
+                  Connect Peer
+                </button>
+              </div>
+            </div>
+
+            <div id="invite-step-scan" class="scanner-card" hidden>
+              <div class="scanner-header">
+                <div>
+                  <h3 class="card-subtitle">Scan Peer Answer QR</h3>
+                  <p id="host-scan-status" class="meta-line">Starting rear camera...</p>
+                </div>
+                <button type="button" id="btn-host-close-scanner" class="btn-ghost-sm">
+                  Back to Offer QR
+                </button>
+              </div>
+
+              <div class="video-viewport">
+                <video id="host-scan-video" playsinline webkit-playsinline autoplay muted></video>
+                <div class="scan-reticle" aria-hidden="true">
+                  <span class="reticle-corner rc-tl"></span>
+                  <span class="reticle-corner rc-tr"></span>
+                  <span class="reticle-corner rc-bl"></span>
+                  <span class="reticle-corner rc-br"></span>
+                </div>
+              </div>
+
+              <button type="button" id="btn-host-scan-upload-qr" class="btn-secondary btn-sm">
+                Upload Answer QR Instead
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -958,10 +836,13 @@ npx http-server dist -S -C 192.168.1.50+1.pem -K 192.168.1.50+1-key.pem -p 8443<
             <button type="button" id="btn-close-ios-install" class="btn-ghost-sm">Close</button>
           </div>
           <div class="modal-body">
+            <p class="card-copy">
+              App files are cached offline. Add LanBridge to your Home Screen for one-tap offline launch:
+            </p>
             <ol class="guide-list">
               <li>Tap the <strong>Share</strong> icon in Safari's toolbar.</li>
               <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
-              <li>Open <strong>LanBridge</strong> from your Home Screen—it is now cached for zero-internet launch.</li>
+              <li>Reopen <strong>LanBridge</strong> from your Home Screen anytime.</li>
             </ol>
           </div>
         </div>

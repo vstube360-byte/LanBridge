@@ -4,7 +4,7 @@
  * (pako, qrcode-generator, jsQR) so the PWA launches and operates with zero internet.
  */
 
-const CACHE_VERSION = 'lanbridge-cache-v9';
+const CACHE_VERSION = 'lanbridge-cache-v10';
 
 const PRECACHE_ASSETS = [
   '/',
@@ -24,42 +24,58 @@ const PRECACHE_ASSETS = [
 
 const APP_SHELL_PATHS = new Set(['/', '/index.html', '/styles.css', '/app.js', '/manifest.json']);
 
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_VERSION).then(async (cache) => {
-      await Promise.all(
-        PRECACHE_ASSETS.map(async (url) => {
-          try {
-            const response = await fetch(new Request(url, { cache: 'reload' }));
-            if (response && response.ok) {
-              await cache.put(url, response);
-            }
-          } catch (_err) {
-            // Ignore transient fetch issues if already cached
-          }
-        })
-      );
-    }).then(() => self.skipWaiting())
+async function warmAllAssets() {
+  const cache = await caches.open(CACHE_VERSION);
+  let cachedCount = 0;
+  await Promise.all(
+    PRECACHE_ASSETS.map(async (url) => {
+      try {
+        const response = await fetch(new Request(url, { cache: 'reload' }));
+        if (response && response.ok) {
+          await cache.put(url, response);
+          cachedCount++;
+        }
+      } catch (_err) {
+        const existing = await cache.match(url, { ignoreSearch: true });
+        if (existing) cachedCount++;
+      }
+    })
   );
+  return { cachedCount, totalCount: PRECACHE_ASSETS.length };
+}
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(warmAllAssets().then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((key) => key !== CACHE_VERSION)
-          .map((oldKey) => caches.delete(oldKey))
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(keys.filter((key) => key !== CACHE_VERSION).map((oldKey) => caches.delete(oldKey)))
       )
-    ).then(() => self.clients.claim())
+      .then(() => self.clients.claim())
   );
+});
+
+self.addEventListener('message', (event) => {
+  const data = event.data || {};
+  if (data.type === 'WARM_CACHE') {
+    event.waitUntil(
+      warmAllAssets().then((result) => {
+        if (event.ports && event.ports[0]) {
+          event.ports[0].postMessage({ ok: true, ...result });
+        }
+      })
+    );
+  }
 });
 
 async function networkFirstWithQuickFallback(request) {
   const cache = await caches.open(CACHE_VERSION);
   const cached = await cache.match(request, { ignoreSearch: true });
 
-  // Race network fetch against a short timeout so offline launches fall back immediately
   const networkPromise = fetch(request).then((response) => {
     if (response && response.ok && response.type === 'basic') {
       cache.put(request, response.clone());
@@ -96,18 +112,20 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  if (url.pathname.startsWith('/@') || url.pathname.startsWith('/node_modules/')) {
+  // Never cache or intercept dynamic signaling / API routes or Vite dev internals
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/node_modules/')
+  ) {
     return;
   }
 
-  // Use network-first (with 1.2s offline cache fallback) for core app shell files
-  // so updates apply immediately online while staying 100% offline-ready.
   if (request.mode === 'navigate' || APP_SHELL_PATHS.has(url.pathname)) {
     event.respondWith(networkFirstWithQuickFallback(request));
     return;
   }
 
-  // Cache-first for static vendor libraries and icon assets
   event.respondWith(
     caches.match(request, { ignoreSearch: true }).then((cachedResponse) => {
       if (cachedResponse) return cachedResponse;

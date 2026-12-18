@@ -1,69 +1,105 @@
 // @ts-nocheck
 /**
- * LanBridge — Multi-User Offline-First Local Wi-Fi Chat & File Transfer
+ * LanBridge — Equal-Peer Mesh Local Wi-Fi Chat & File Transfer
  *
- * Pure vanilla JavaScript (zero external CDNs, zero backend servers).
- * Uses serverless WebRTC (iceServers: []) in a Host-relayed star topology so
- * multiple iOS / desktop devices on the same local Wi-Fi can chat, share JSON,
- * and transfer files after a quick two-way QR handshake per guest.
- *
- * Local vendor libraries loaded before this script:
- *   - pako (zlib deflate/inflate compression)
- *   - qrcode (qrcode-generator for Canvas QR output)
- *   - jsQR (pure-JS decoder for <video> and uploaded QR images)
+ * Key architecture:
+ *   - No Host / Equal Peer Mesh: every participant is an equal peer who can share
+ *     the static Room QR, invite others, message #Everyone or @Peer, and leave
+ *     without tearing down the room for others.
+ *   - Saved Room Chat & Files (IndexedDB): messages, rooms, and downloaded/sent files
+ *     persist locally across app close & reopen.
+ *   - Permanent Static Room QR (LBR1:<roomId>) + Auto-Reconnect: closing and reopening
+ *     restores the saved room and automatically re-establishes WebRTC P2P channels via
+ *     lightweight signaling (/api/signal/* & BroadcastChannel), with offline 2-way QR
+ *     (LB1:...) as zero-server fallback.
+ *   - Disk-Backed Large File Streaming: incoming binary chunks flush to IndexedDB in
+ *     512 KB batches so huge transfers never blow up Safari/browser memory or crash.
  */
 
 (() => {
   'use strict';
 
   // ---------------------------------------------------------------------------
-  // Constants & Connection States
+  // Constants
   // ---------------------------------------------------------------------------
   const DATA_CHANNEL_NAME = 'local-sync';
   const PAYLOAD_PREFIX = 'LB1:';
-  const NAME_STORAGE_KEY = 'lanbridge_display_name';
-  const PREFS_STORAGE_KEY = 'lanbridge_prefs';
-  const ICE_GATHER_TIMEOUT_MS = 4500;
-  const FILE_CHUNK_SIZE = 16384; // 16 KB chunks stay safely within iOS Safari SCTP limits
-  const FILE_BUFFER_HIGH_WATER = 262144; // 256 KB
-  const FILE_BUFFER_LOW_WATER = 65536; // 64 KB
+  const ROOM_PREFIX = 'LBR1:';
+
+  const STORAGE_KEYS = {
+    NAME: 'lanbridge_display_name',
+    PREFS: 'lanbridge_prefs',
+    PEER_ID: 'lanbridge_peer_id',
+    TONE_INDEX: 'lanbridge_tone_index',
+    ACTIVE_ROOM: 'lanbridge_active_room',
+  };
+
+  const IDB_NAME = 'lanbridge_db';
+  const IDB_VERSION = 2;
+
+  const ICE_GATHER_TIMEOUT_MS = 4000;
+  const FILE_CHUNK_SIZE = 16384; // 16 KB safely under WebRTC SCTP limits
+  const FILE_BUFFER_HIGH_WATER = 131072; // 128 KB backpressure threshold
+  const FILE_BUFFER_LOW_WATER = 32768; // 32 KB resume threshold
+  const CHUNK_FLUSH_BATCH = 32; // Flush every ~512 KB to IndexedDB
+  const MAX_INLINE_PREVIEW_BYTES = 12 * 1024 * 1024; // 12 MB cap on inline <img> preview
+  const SIGNAL_POLL_FAST_MS = 2000;
+  const SIGNAL_POLL_IDLE_MS = 5000;
+
+  const PRECACHE_URLS = [
+    '/',
+    '/index.html',
+    '/styles.css',
+    '/app.js',
+    '/manifest.json',
+    '/icon.svg',
+    '/apple-touch-icon.png',
+    '/pwa-192x192.png',
+    '/pwa-512x512.png',
+    '/pwa-maskable-512x512.png',
+    '/vendor/pako.min.js',
+    '/vendor/qrcode.js',
+    '/vendor/jsQR.js',
+  ];
 
   const STATUS = {
     IDLE: 'Ready on local device',
-    GATHERING: 'Gathering local network info...',
-    WAITING_SCAN: 'Waiting for scan...',
-    CONNECTING: 'Connecting over local Wi-Fi...',
+    GATHERING: 'Preparing local link...',
+    WAITING_SCAN: 'Waiting for peer...',
+    CONNECTING: 'Connecting peers...',
     CONNECTED: 'Connected over local Wi-Fi',
-    DISCONNECTED: 'Disconnected',
+    SAVED_OFFLINE: 'Saved locally · Reconnecting...',
   };
 
   // ---------------------------------------------------------------------------
   // Application State
   // ---------------------------------------------------------------------------
   const state = {
-    role: null, // 'host' | 'join' | null
     screen: 'home', // 'home' | 'join' | 'sync' | 'files' | 'settings'
-    selfId: 'self',
+    roomId: null, // Active/saved room ID e.g. 'RM-XXXX-XXXX'
+    selfId: '',
     selfName: '',
+    selfToneIndex: 0,
     statusText: STATUS.IDLE,
-    statusKind: 'neutral', // 'neutral' | 'working' | 'connected' | 'error'
+    statusKind: 'neutral',
     wakeLock: null,
 
     // Camera scanner
     cameraStream: null,
     scanRafId: null,
 
-    // Host multi-peer management
-    peers: new Map(), // peerId -> { id, name, pc, dc, connected, toneIndex, nextOutSeq, incomingFiles }
-    pendingInvite: null, // { id, pc, dc, offerCode, toneIndex }
-    nextPeerNum: 1,
+    // Equal-peer WebRTC mesh (Map<peerId, PeerSlot>)
+    peers: new Map(),
+    knownPeers: new Map(), // Map<peerId, { id, name, toneIndex, connected }>
+    pendingDirectInvite: null, // { tempId, pc, dc, offerCode }
+    pendingDirectJoin: null, // { pc, dc }
+    inviteMode: 'room', // 'room' | 'direct'
 
-    // Guest single uplink to Host
-    guestPc: null,
-    guestDc: null,
-    guestIncomingFiles: new Map(), // seq -> { msg, chunks }
-    guestNextOutSeq: 1,
-    roster: [], // Synced list of room participants [{ id, name, role, connected, toneIndex }]
+    // Signaling & auto-reconnect
+    signalPollTimer: null,
+    signalPollBusy: false,
+    signalBroadcastChannel: null,
+    serverSignalingAvailable: null,
 
     // Chat & file workspace state
     activeTarget: 'all', // 'all' | peerId
@@ -71,11 +107,17 @@
     filesFilter: 'all', // 'all' | 'in' | 'out'
     composeMode: 'text', // 'text' | 'json'
     messages: [],
+    messageUids: new Set(),
     nextMsgId: 1,
+    nextLocalSeq: 1,
     outgoingFileQueue: [],
     isSendingFile: false,
-    blobUrls: [],
+    previewUrls: new Map(), // uid -> small image objectUrl (capped)
+    progressThrottleTimers: new Map(),
+
+    // PWA & Preferences
     deferredInstallPrompt: null,
+    offlineCachedCount: 0,
     prefs: {
       autoScroll: true,
       compactBubbles: false,
@@ -94,10 +136,9 @@
       'app-status-text',
       'app-offline-badge',
       'app-wakelock-label',
+      'btn-offline-pwa',
+      'btn-offline-pwa-label',
       'btn-install-app',
-      'btn-open-guide',
-      'btn-close-guide',
-      'guide-modal',
       'ios-install-modal',
       'btn-close-ios-install',
       'view-home',
@@ -107,8 +148,8 @@
       'view-settings',
       'home-status-dot',
       'home-status-label',
-      'home-status-detail',
       'home-active-session-bar',
+      'home-active-session-title',
       'home-active-session-meta',
       'btn-home-return-room',
       'btn-home-add-user',
@@ -138,6 +179,7 @@
       'btn-room-join',
       'roster-backdrop',
       'workspace-sidebar',
+      'sidebar-room-title',
       'btn-close-roster',
       'btn-toggle-roster',
       'mobile-roster-count',
@@ -165,10 +207,6 @@
       'dm-target-banner',
       'dm-banner-text',
       'btn-dm-switch-all',
-      'btn-mode-text',
-      'btn-mode-json',
-      'btn-insert-sample-json',
-      'btn-format-json',
       'btn-send-file',
       'sync-file-input',
       'sync-input',
@@ -194,14 +232,23 @@
       'settings-network-status',
       'settings-wakelock-status',
       'settings-session-section',
+      'btn-settings-offline',
       'btn-settings-install',
-      'btn-settings-guide',
       'toggle-auto-scroll',
       'toggle-compact-bubbles',
       'btn-settings-clear',
       'btn-settings-leave',
       'invite-modal',
       'invite-slot-subtitle',
+      'btn-invite-mode-room',
+      'btn-invite-mode-direct',
+      'invite-mode-room',
+      'invite-mode-direct',
+      'room-qr-canvas',
+      'room-qr-meta',
+      'btn-save-room-qr',
+      'room-code-text',
+      'btn-copy-room-code',
       'invite-stepper-1',
       'invite-stepper-2',
       'invite-stepper-3',
@@ -232,8 +279,257 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Identity & Formatting Helpers
+  // IndexedDB Persistence Layer (Rooms, Deduplicated Messages, Files, Chunks)
   // ---------------------------------------------------------------------------
+  let dbPromise = null;
+
+  function openDatabase() {
+    if (dbPromise) return dbPromise;
+    dbPromise = new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') {
+        reject(new Error('IndexedDB unavailable'));
+        return;
+      }
+      const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('rooms')) {
+          db.createObjectStore('rooms', { keyPath: 'roomId' });
+        }
+        if (!db.objectStoreNames.contains('messages')) {
+          const msgStore = db.createObjectStore('messages', { keyPath: 'uid' });
+          msgStore.createIndex('by_room', 'roomId', { unique: false });
+        }
+        if (!db.objectStoreNames.contains('files')) {
+          db.createObjectStore('files', { keyPath: 'uid' });
+        }
+        if (!db.objectStoreNames.contains('chunks')) {
+          const chunkStore = db.createObjectStore('chunks', { keyPath: 'id' });
+          chunkStore.createIndex('by_transfer', 'transferKey', { unique: false });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB'));
+    }).catch((err) => {
+      dbPromise = null;
+      throw err;
+    });
+    return dbPromise;
+  }
+
+  async function idbPut(storeName, value) {
+    try {
+      const db = await openDatabase();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readwrite');
+        tx.objectStore(storeName).put(value);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  async function idbPutBatch(storeName, items) {
+    if (!items || items.length === 0) return true;
+    try {
+      const db = await openDatabase();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readwrite');
+        const store = tx.objectStore(storeName);
+        for (let i = 0; i < items.length; i++) {
+          store.put(items[i]);
+        }
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  async function idbGet(storeName, key) {
+    try {
+      const db = await openDatabase();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readonly');
+        const req = tx.objectStore(storeName).get(key);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  async function idbGetAllByIndex(storeName, indexName, key) {
+    try {
+      const db = await openDatabase();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readonly');
+        const req = tx.objectStore(storeName).index(indexName).getAll(key);
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => reject(req.error);
+      });
+    } catch (_err) {
+      return [];
+    }
+  }
+
+  async function idbDelete(storeName, key) {
+    try {
+      const db = await openDatabase();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readwrite');
+        tx.objectStore(storeName).delete(key);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  async function idbDeleteByIndex(storeName, indexName, key) {
+    try {
+      const db = await openDatabase();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readwrite');
+        const store = tx.objectStore(storeName);
+        const index = store.index(indexName);
+        const cursorReq = index.openCursor(IDBKeyRange.only(key));
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result;
+          if (cursor) {
+            cursor.delete();
+            cursor.continue();
+          }
+        };
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  async function persistRoomState() {
+    if (!state.roomId) return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_ROOM, state.roomId);
+    } catch (_err) {
+      // Ignore
+    }
+    const knownPeersArr = Array.from(state.knownPeers.values()).map((p) => ({
+      id: p.id,
+      name: p.name,
+      toneIndex: p.toneIndex,
+    }));
+    await idbPut('rooms', {
+      roomId: state.roomId,
+      updatedAt: Date.now(),
+      knownPeers: knownPeersArr,
+    });
+  }
+
+  async function persistMessageRecord(msg) {
+    if (!state.roomId || !msg || !msg.uid || msg.direction === 'system') return;
+    const record = {
+      uid: msg.uid,
+      roomId: state.roomId,
+      direction: msg.direction,
+      kind: msg.kind,
+      fromId: msg.fromId,
+      fromName: msg.fromName,
+      toneIndex: msg.toneIndex,
+      targetId: msg.targetId || 'all',
+      body: msg.body,
+      name: msg.name,
+      mime: msg.mime,
+      size: msg.size,
+      transferred: msg.transferred,
+      complete: !!msg.complete,
+      failed: !!msg.failed,
+      timestamp: msg.timestamp,
+      bytes: msg.bytes,
+    };
+    await idbPut('messages', record);
+  }
+
+  async function persistFileBlob(uid, blob, meta) {
+    if (!uid || !blob) return;
+    await idbPut('files', {
+      uid,
+      roomId: state.roomId,
+      blob,
+      name: meta.name || 'file',
+      mime: meta.mime || 'application/octet-stream',
+      size: blob.size,
+      updatedAt: Date.now(),
+    });
+  }
+
+  async function clearRoomStorage(roomId) {
+    if (!roomId) return;
+    const msgs = await idbGetAllByIndex('messages', 'by_room', roomId);
+    await idbDeleteByIndex('messages', 'by_room', roomId);
+    for (let i = 0; i < msgs.length; i++) {
+      if (msgs[i].kind === 'file') {
+        await idbDelete('files', msgs[i].uid);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Identity, Room Codes & Formatting Helpers
+  // ---------------------------------------------------------------------------
+  function randomCode(len) {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let out = '';
+    const arr = new Uint8Array(len);
+    if (window.crypto && window.crypto.getRandomValues) {
+      window.crypto.getRandomValues(arr);
+    } else {
+      for (let i = 0; i < len; i++) arr[i] = Math.floor(Math.random() * 256);
+    }
+    for (let i = 0; i < len; i++) {
+      out += chars[arr[i] % chars.length];
+    }
+    return out;
+  }
+
+  function generateRoomId() {
+    return `RM-${randomCode(4)}-${randomCode(4)}`;
+  }
+
+  function ensurePersistentPeerIdentity() {
+    let peerId = '';
+    let tone = 0;
+    try {
+      peerId = localStorage.getItem(STORAGE_KEYS.PEER_ID) || '';
+      const savedTone = localStorage.getItem(STORAGE_KEYS.TONE_INDEX);
+      if (savedTone !== null) tone = Number(savedTone) || 0;
+      else tone = Math.floor(Math.random() * 5);
+    } catch (_err) {
+      peerId = '';
+      tone = Math.floor(Math.random() * 5);
+    }
+
+    if (!peerId) {
+      peerId = `P-${randomCode(10)}`;
+      try {
+        localStorage.setItem(STORAGE_KEYS.PEER_ID, peerId);
+        localStorage.setItem(STORAGE_KEYS.TONE_INDEX, String(tone));
+      } catch (_err) {
+        // Ignore
+      }
+    }
+
+    state.selfId = peerId;
+    state.selfToneIndex = tone;
+  }
+
   function defaultDeviceName() {
     const ua = navigator.userAgent || '';
     if (/iPad/i.test(ua)) return 'iPad';
@@ -256,7 +552,7 @@
   function initDisplayName() {
     let saved = '';
     try {
-      saved = localStorage.getItem(NAME_STORAGE_KEY) || '';
+      saved = localStorage.getItem(STORAGE_KEYS.NAME) || '';
     } catch (_err) {
       saved = '';
     }
@@ -270,14 +566,14 @@
 
   function initPreferences() {
     try {
-      const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+      const raw = localStorage.getItem(STORAGE_KEYS.PREFS);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (typeof parsed.autoScroll === 'boolean') state.prefs.autoScroll = parsed.autoScroll;
         if (typeof parsed.compactBubbles === 'boolean') state.prefs.compactBubbles = parsed.compactBubbles;
       }
     } catch (_err) {
-      // Ignore storage errors
+      // Ignore
     }
     if (el['toggle-auto-scroll']) el['toggle-auto-scroll'].checked = state.prefs.autoScroll;
     if (el['toggle-compact-bubbles']) el['toggle-compact-bubbles'].checked = state.prefs.compactBubbles;
@@ -288,7 +584,7 @@
 
   function savePreferences() {
     try {
-      localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(state.prefs));
+      localStorage.setItem(STORAGE_KEYS.PREFS, JSON.stringify(state.prefs));
     } catch (_err) {
       // Ignore
     }
@@ -299,19 +595,17 @@
     el['home-avatar-preview'].textContent = initials;
     el['sidebar-self-avatar'].textContent = initials;
     el['sidebar-self-name'].textContent = state.selfName;
-    el['sidebar-self-role'].textContent =
-      state.role === 'host' ? 'Host · Room hub' : state.role === 'join' ? 'Guest · Connected' : 'Local device';
+    el['sidebar-self-role'].textContent = state.roomId ? `Peer · ${state.roomId}` : 'Equal peer';
+
+    if (el['sidebar-room-title']) {
+      el['sidebar-room-title'].textContent = state.roomId ? state.roomId : 'Mesh Room';
+    }
     if (el['settings-avatar-preview']) el['settings-avatar-preview'].textContent = initials;
     if (el['settings-role-summary']) {
-      el['settings-role-summary'].textContent =
-        state.role === 'host'
-          ? 'Host (Room Hub)'
-          : state.role === 'join'
-          ? 'Guest (Connected)'
-          : 'Not connected';
+      el['settings-role-summary'].textContent = state.roomId ? `${state.roomId} (Equal Peer)` : 'None';
     }
     if (el['settings-session-section']) {
-      el['settings-session-section'].hidden = state.role === null;
+      el['settings-session-section'].hidden = !state.roomId;
     }
   }
 
@@ -335,9 +629,7 @@
 
   function getFileBadge(name, mime) {
     const ext = (name || '').split('.').pop();
-    if (ext && ext !== name && ext.length <= 4) {
-      return ext.toUpperCase();
-    }
+    if (ext && ext !== name && ext.length <= 4) return ext.toUpperCase();
     if (mime && mime.startsWith('image/')) return 'IMG';
     if (mime && mime.startsWith('video/')) return 'VID';
     if (mime && mime.startsWith('audio/')) return 'AUD';
@@ -358,17 +650,14 @@
       pathMarkup =
         '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>';
     } else if (mime && mime.startsWith('video/')) {
-      pathMarkup =
-        '<rect x="2" y="5" width="15" height="14" rx="2"/><path d="M22 7l-5 5 5 5V7z"/>';
+      pathMarkup = '<rect x="2" y="5" width="15" height="14" rx="2"/><path d="M22 7l-5 5 5 5V7z"/>';
     } else if (mime && mime.startsWith('audio/')) {
       pathMarkup =
         '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>';
     } else if (ext === 'json' || ext === 'js' || ext === 'ts' || ext === 'html' || ext === 'css') {
-      pathMarkup =
-        '<path d="M16 18l6-6-6-6"/><path d="M8 6l-6 6 6 6"/>';
+      pathMarkup = '<path d="M16 18l6-6-6-6"/><path d="M8 6l-6 6 6 6"/>';
     } else if (ext === 'zip' || ext === 'tar' || ext === 'gz' || ext === 'rar') {
-      pathMarkup =
-        '<path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/>';
+      pathMarkup = '<path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/>';
     }
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -390,37 +679,34 @@
   }
 
   // ---------------------------------------------------------------------------
-  // UI Navigation, Status & Mobile Roster Drawer
+  // Navigation, Status & Roster Views
   // ---------------------------------------------------------------------------
   function syncNavButtons(activeScreen) {
     const navTarget = activeScreen === 'join' ? 'sync' : activeScreen;
     document.querySelectorAll('[data-nav]').forEach((btn) => {
       const isMatch = btn.getAttribute('data-nav') === navTarget;
       btn.classList.toggle('is-active', isMatch);
-      if (isMatch) {
-        btn.setAttribute('aria-current', 'page');
-      } else {
-        btn.removeAttribute('aria-current');
-      }
+      if (isMatch) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
     });
   }
 
   function syncRoomGateAndBanner() {
-    const hasSession = state.role !== null;
+    const hasRoom = !!state.roomId;
     if (el['room-idle-gate'] && el['workspace-shell']) {
-      el['room-idle-gate'].hidden = hasSession;
-      el['workspace-shell'].hidden = !hasSession;
+      el['room-idle-gate'].hidden = hasRoom;
+      el['workspace-shell'].hidden = !hasRoom;
     }
+    if (el['host-add-user-wrap']) el['host-add-user-wrap'].hidden = !hasRoom;
+    if (el['btn-header-add-user']) el['btn-header-add-user'].hidden = !hasRoom;
+
     if (el['home-active-session-bar']) {
-      el['home-active-session-bar'].hidden = !hasSession;
-      if (hasSession) {
-        const count = getEffectiveRoster().length;
-        el['home-active-session-meta'].textContent = `${count} device${count === 1 ? '' : 's'} online · ${
-          state.role === 'host' ? 'Hosting room' : 'Joined as guest'
-        }`;
-        if (el['btn-home-add-user']) {
-          el['btn-home-add-user'].hidden = state.role !== 'host';
-        }
+      el['home-active-session-bar'].hidden = !hasRoom;
+      if (hasRoom) {
+        const onlineCount = getOnlinePeerCount() + 1;
+        const savedCount = state.messages.filter((m) => m.direction !== 'system').length;
+        el['home-active-session-title'].textContent = `Room ${state.roomId}`;
+        el['home-active-session-meta'].textContent = `${onlineCount} peer${onlineCount === 1 ? '' : 's'} live · ${savedCount} saved item${savedCount === 1 ? '' : 's'}`;
       }
     }
   }
@@ -464,14 +750,6 @@
           ? 'Attention'
           : 'Standby';
     }
-    if (el['home-status-detail']) {
-      el['home-status-detail'].textContent =
-        kind === 'connected'
-          ? text
-          : kind === 'working'
-          ? text
-          : 'Devices discover each other directly on your Wi-Fi subnet via a two-way QR SDP exchange.';
-    }
     if (el['settings-connection-summary']) {
       el['settings-connection-summary'].textContent = text;
     }
@@ -489,9 +767,13 @@
 
   function updateNetworkIndicator() {
     const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
-    el['app-offline-badge'].textContent = offline
-      ? 'Offline mode · Local Wi-Fi ready'
-      : 'Cached · Zero-internet ready';
+    if (state.offlineCachedCount > 0) {
+      el['app-offline-badge'].textContent = offline
+        ? `Offline mode (${state.offlineCachedCount} cached)`
+        : `Ready offline (${state.offlineCachedCount}/${PRECACHE_URLS.length})`;
+    } else {
+      el['app-offline-badge'].textContent = offline ? 'Offline mode' : 'Tap Load Offline PWA';
+    }
     if (el['settings-network-status']) {
       el['settings-network-status'].textContent = offline ? 'Offline (Local Wi-Fi)' : 'Online';
     }
@@ -511,10 +793,12 @@
     if (el['settings-sw-status']) {
       if (!('serviceWorker' in navigator)) {
         el['settings-sw-status'].textContent = 'Unavailable in this browser';
+      } else if (state.offlineCachedCount >= PRECACHE_URLS.length) {
+        el['settings-sw-status'].textContent = `Ready · ${state.offlineCachedCount}/${PRECACHE_URLS.length} assets cached`;
       } else if (navigator.serviceWorker.controller) {
-        el['settings-sw-status'].textContent = 'Active · Assets pre-cached';
+        el['settings-sw-status'].textContent = 'Active · Click below to verify';
       } else {
-        el['settings-sw-status'].textContent = 'Ready to cache';
+        el['settings-sw-status'].textContent = 'Not yet pre-cached';
       }
     }
     if (el['btn-settings-install'] && el['btn-install-app']) {
@@ -534,28 +818,26 @@
   }
 
   // ---------------------------------------------------------------------------
-  // iOS Safari Screen Wake Lock Safeguard
+  // Wake Lock & Visibility Auto-Recovery
   // ---------------------------------------------------------------------------
   async function requestWakeLock() {
     if (!('wakeLock' in navigator)) {
-      el['app-wakelock-label'].textContent = 'Wake Lock unavailable';
+      el['app-wakelock-label'].textContent = 'Unavailable';
       if (el['settings-wakelock-status']) el['settings-wakelock-status'].textContent = 'Unavailable';
       return;
     }
     try {
       if (state.wakeLock) return;
       state.wakeLock = await navigator.wakeLock.request('screen');
-      el['app-wakelock-label'].textContent = 'Screen kept awake';
-      if (el['settings-wakelock-status']) el['settings-wakelock-status'].textContent = 'Active (Screen awake)';
+      el['app-wakelock-label'].textContent = 'Screen awake';
+      if (el['settings-wakelock-status']) el['settings-wakelock-status'].textContent = 'Active';
       state.wakeLock.addEventListener('release', () => {
         state.wakeLock = null;
-        if (state.screen === 'home') {
-          el['app-wakelock-label'].textContent = 'Wake Lock idle';
-          if (el['settings-wakelock-status']) el['settings-wakelock-status'].textContent = 'Idle';
-        }
+        el['app-wakelock-label'].textContent = 'Idle';
+        if (el['settings-wakelock-status']) el['settings-wakelock-status'].textContent = 'Idle';
       });
     } catch (_err) {
-      el['app-wakelock-label'].textContent = 'Keep screen awake manually';
+      el['app-wakelock-label'].textContent = 'Manual';
       if (el['settings-wakelock-status']) el['settings-wakelock-status'].textContent = 'Manual';
     }
   }
@@ -569,38 +851,30 @@
       }
       state.wakeLock = null;
     }
-    el['app-wakelock-label'].textContent = 'Wake Lock idle';
+    el['app-wakelock-label'].textContent = 'Idle';
     if (el['settings-wakelock-status']) el['settings-wakelock-status'].textContent = 'Idle';
   }
 
-  async function triggerForegroundRecovery() {
-    if (state.role === 'host') {
-      state.peers.forEach((slot) => {
-        if (!slot.dc || slot.dc.readyState !== 'open') return;
+  function triggerForegroundRecovery() {
+    if (!state.roomId) return;
+    state.peers.forEach((slot) => {
+      if (slot.dc && slot.dc.readyState === 'open') {
         try {
           slot.dc.send(JSON.stringify({ kind: 'ping', ts: Date.now() }));
         } catch (_err) {
-          // Ignore send errors
+          // Ignore
         }
-        if (slot.pc && slot.pc.iceConnectionState === 'disconnected') {
-          attemptHostIceRestart(slot);
-        }
-      });
-    } else if (state.role === 'join' && state.guestDc && state.guestDc.readyState === 'open') {
-      try {
-        state.guestDc.send(JSON.stringify({ kind: 'ping', ts: Date.now() }));
-        if (state.guestPc && state.guestPc.iceConnectionState === 'disconnected') {
-          state.guestDc.send(JSON.stringify({ kind: 'request-ice-restart' }));
-        }
-      } catch (_err) {
-        // Ignore send errors
+      } else if (!slot.dc || slot.dc.readyState === 'closed') {
+        // Drop dead socket so signaling immediately reconnects
+        closePeerSlot(slot.id, true);
       }
-    }
+    });
+    pollSignalOnce();
   }
 
   function setupWakeLockVisibilityReacquire() {
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && state.role !== null) {
+      if (document.visibilityState === 'visible' && state.roomId) {
         requestWakeLock();
         triggerForegroundRecovery();
       }
@@ -608,7 +882,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // SDP Minification, Compression (pako) & Base64 Encoding
+  // SDP Minification & QR Codecs
   // ---------------------------------------------------------------------------
   function minifySDP(rawSdp) {
     const keepPrefixes = [
@@ -668,6 +942,10 @@
     const compactObj = {
       t: description.type === 'offer' ? 'O' : 'A',
       s: minified,
+      r: state.roomId || '',
+      p: state.selfId,
+      n: state.selfName,
+      i: state.selfToneIndex,
     };
     const jsonBytes = new TextEncoder().encode(JSON.stringify(compactObj));
     const compressed = window.pako.deflate(jsonBytes, { level: 9 });
@@ -675,24 +953,39 @@
   }
 
   function decodeSignalPayload(rawText) {
-    // Strip all whitespace/line-breaks in case copy/paste or QR formatting added spaces
     const cleaned = (rawText || '').replace(/\s+/g, '');
     if (!cleaned.startsWith(PAYLOAD_PREFIX)) {
       const preview = cleaned ? cleaned.slice(0, 24) : '(empty)';
-      throw new Error(`Unrecognized QR or code format (read: "${preview}"). Expected LB1:...`);
+      throw new Error(`Unrecognized code ("${preview}"). Expected LBR1:... or LB1:...`);
     }
     const b64 = cleaned.slice(PAYLOAD_PREFIX.length);
     const compressed = base64ToUint8(b64);
     const inflatedBytes = window.pako.inflate(compressed);
-    const jsonString = new TextDecoder().decode(inflatedBytes);
-    const parsed = JSON.parse(jsonString);
+    const parsed = JSON.parse(new TextDecoder().decode(inflatedBytes));
     if (!parsed || (parsed.t !== 'O' && parsed.t !== 'A') || typeof parsed.s !== 'string') {
-      throw new Error('Corrupted session payload.');
+      throw new Error('Corrupted direct QR payload.');
     }
     return {
       type: parsed.t === 'O' ? 'offer' : 'answer',
       sdp: parsed.s,
+      roomId: parsed.r || '',
+      peerId: parsed.p || '',
+      peerName: parsed.n || 'Peer',
+      toneIndex: typeof parsed.i === 'number' ? parsed.i : 0,
     };
+  }
+
+  function parseRoomCodeInput(rawText) {
+    const cleaned = (rawText || '').trim();
+    if (!cleaned) return null;
+    if (cleaned.startsWith(ROOM_PREFIX)) {
+      const roomId = cleaned.slice(ROOM_PREFIX.length).trim().toUpperCase();
+      return /^RM-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(roomId) ? roomId : roomId || null;
+    }
+    if (/^RM-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(cleaned)) {
+      return cleaned.toUpperCase();
+    }
+    return null;
   }
 
   function inspectLocalCandidates(sdp) {
@@ -700,33 +993,28 @@
     let hostCount = 0;
     let mdnsCount = 0;
     let ipv4Count = 0;
-
     lines.forEach((line) => {
       if (line.startsWith('a=candidate:')) {
         hostCount++;
-        if (line.includes('.local')) {
-          mdnsCount++;
-        } else if (/\b\d{1,3}(\.\d{1,3}){3}\b/.test(line)) {
-          ipv4Count++;
-        }
+        if (line.includes('.local')) mdnsCount++;
+        else if (/\b\d{1,3}(\.\d{1,3}){3}\b/.test(line)) ipv4Count++;
       }
     });
-
     return { hostCount, mdnsCount, ipv4Count };
   }
 
   // ---------------------------------------------------------------------------
-  // QR Code Rendering, Camera Scanning & Image File Decoding
+  // QR Rendering, Camera Scanning & Image File Decoding
   // ---------------------------------------------------------------------------
   function renderQrToCanvas(canvas, text) {
-    const qr = window.qrcode(0, 'L');
+    const qr = window.qrcode(0, 'M');
     qr.addData(text, 'Byte');
     qr.make();
 
     const moduleCount = qr.getModuleCount();
     const quietZone = 5;
     const totalModules = moduleCount + quietZone * 2;
-    const targetPx = 600;
+    const targetPx = 560;
     const cellSize = Math.max(4, Math.floor(targetPx / totalModules));
     const canvasSize = totalModules * cellSize;
 
@@ -756,9 +1044,7 @@
 
   function extractDecodedQrText(decoded) {
     if (!decoded) return '';
-    if (decoded.data && decoded.data.length > 0) {
-      return decoded.data;
-    }
+    if (decoded.data && decoded.data.length > 0) return decoded.data;
     if (decoded.binaryData && decoded.binaryData.length > 0) {
       try {
         return new TextDecoder().decode(new Uint8Array(decoded.binaryData));
@@ -769,10 +1055,15 @@
     return '';
   }
 
+  function isSupportedQrText(text) {
+    return (
+      typeof text === 'string' &&
+      (text.startsWith(ROOM_PREFIX) || text.startsWith(PAYLOAD_PREFIX))
+    );
+  }
+
   async function primeCameraPermissionForLocalIPs() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      return false;
-    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'environment' },
@@ -809,7 +1100,7 @@
     videoEl.muted = true;
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      statusEl.textContent = 'Camera unavailable. Use Upload QR or Paste Code.';
+      statusEl.textContent = 'Camera unavailable. Use Upload QR or Enter Code.';
       return;
     }
 
@@ -827,7 +1118,7 @@
       state.cameraStream = stream;
       videoEl.srcObject = stream;
       await videoEl.play();
-      statusEl.textContent = 'Point camera at the QR code...';
+      statusEl.textContent = 'Point camera at QR code...';
 
       const offscreenCanvas = document.createElement('canvas');
       const offscreenCtx = offscreenCanvas.getContext('2d', { willReadFrequently: true });
@@ -858,7 +1149,7 @@
           const code = window.jsQR(imageData.data, w, h, { inversionAttempts: 'attemptBoth' });
           const text = extractDecodedQrText(code).trim();
 
-          if (text && text.startsWith(PAYLOAD_PREFIX)) {
+          if (isSupportedQrText(text)) {
             stopCameraScanner();
             onDecoded(text);
             return;
@@ -870,7 +1161,7 @@
 
       state.scanRafId = requestAnimationFrame(scanFrame);
     } catch (err) {
-      statusEl.textContent = `Camera unavailable (${err.name || 'denied'}). Use Upload QR or Paste Code.`;
+      statusEl.textContent = `Camera unavailable (${err.name || 'denied'}). Upload QR or Enter Code.`;
     }
   }
 
@@ -895,8 +1186,6 @@
             (dim, idx, arr) => dim > 0 && arr.indexOf(dim) === idx
           );
 
-          let firstNonPrefixText = '';
-
           for (let i = 0; i < candidateDims.length; i++) {
             const targetMax = candidateDims[i];
             const scale = Math.min(1, targetMax / maxNative);
@@ -915,26 +1204,15 @@
             });
             const text = extractDecodedQrText(decoded).replace(/\s+/g, '');
 
-            if (text && text.startsWith(PAYLOAD_PREFIX)) {
+            if (isSupportedQrText(text)) {
               URL.revokeObjectURL(objectUrl);
               resolve(text);
               return;
             }
-            if (text && !firstNonPrefixText) {
-              firstNonPrefixText = text;
-            }
           }
 
           URL.revokeObjectURL(objectUrl);
-          if (firstNonPrefixText) {
-            reject(
-              new Error(
-                `QR read "${firstNonPrefixText.slice(0, 24)}", which is not a LanBridge LB1 code.`
-              )
-            );
-          } else {
-            reject(new Error('No readable QR code found in the selected image.'));
-          }
+          reject(new Error('No LanBridge QR code found in that image.'));
         } catch (err) {
           URL.revokeObjectURL(objectUrl);
           reject(err);
@@ -943,7 +1221,7 @@
 
       img.onerror = () => {
         URL.revokeObjectURL(objectUrl);
-        reject(new Error('Could not load the selected image file.'));
+        reject(new Error('Could not load selected image.'));
       };
 
       img.src = objectUrl;
@@ -962,7 +1240,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // WebRTC PeerConnection & ICE Helpers
+  // WebRTC Helpers & Crash-Proof Buffer Handling
   // ---------------------------------------------------------------------------
   function waitForIceGatheringComplete(pc) {
     return new Promise((resolve) => {
@@ -970,7 +1248,6 @@
         resolve();
         return;
       }
-
       let finished = false;
       const done = () => {
         if (finished) return;
@@ -980,15 +1257,12 @@
         pc.removeEventListener('icecandidate', onCandidate);
         resolve();
       };
-
       const onStateChange = () => {
         if (pc.iceGatheringState === 'complete') done();
       };
-
       const onCandidate = (evt) => {
         if (evt.candidate === null) done();
       };
-
       const timer = setTimeout(done, ICE_GATHER_TIMEOUT_MS);
       pc.addEventListener('icegatheringstatechange', onStateChange);
       pc.addEventListener('icecandidate', onCandidate);
@@ -1000,13 +1274,13 @@
     try {
       channel.bufferedAmountLowThreshold = FILE_BUFFER_LOW_WATER;
     } catch (_err) {
-      // Ignore if not supported before open
+      // Ignore if unsupported prior to open
     }
   }
 
-  function waitForBufferLow(channel) {
+  function waitForBufferLow(channel, targetBytes = FILE_BUFFER_LOW_WATER) {
     return new Promise((resolve) => {
-      if (channel.readyState !== 'open' || channel.bufferedAmount <= FILE_BUFFER_LOW_WATER) {
+      if (!channel || channel.readyState !== 'open' || channel.bufferedAmount <= targetBytes) {
         resolve();
         return;
       }
@@ -1015,106 +1289,905 @@
         if (settled) return;
         settled = true;
         clearInterval(poll);
+        clearTimeout(safety);
         channel.removeEventListener('bufferedamountlow', onLow);
         resolve();
       };
-      const onLow = () => done();
+      const onLow = () => {
+        if (channel.bufferedAmount <= targetBytes) done();
+      };
       channel.addEventListener('bufferedamountlow', onLow);
       const poll = setInterval(() => {
-        if (channel.readyState !== 'open' || channel.bufferedAmount <= FILE_BUFFER_LOW_WATER) {
+        if (!channel || channel.readyState !== 'open' || channel.bufferedAmount <= targetBytes) {
           done();
         }
       }, 25);
+      // Safety unblock in case close event fires cleanly
+      const safety = setTimeout(done, 15000);
     });
   }
 
-  // ---------------------------------------------------------------------------
-  // Host Multi-User Hub Flow
-  // ---------------------------------------------------------------------------
-  async function startHostRoom() {
-    resetSession({ keepScreen: true });
-    state.role = 'host';
-    state.selfId = 'host';
-    syncSelfIdentityUi();
-
-    el['host-add-user-wrap'].hidden = false;
-    el['btn-header-add-user'].hidden = false;
-
-    showScreen('sync');
-    updateRosterUi();
-    updateConversationHeader();
-    renderMessages();
-
-    setStatus(STATUS.GATHERING, 'working');
-    await requestWakeLock();
-    await openInviteModalForNewGuest();
+  async function safeSendBinary(channel, packetBuffer) {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      if (!channel || channel.readyState !== 'open') {
+        throw new Error('DataChannel closed');
+      }
+      if (channel.bufferedAmount > FILE_BUFFER_HIGH_WATER) {
+        await waitForBufferLow(channel, FILE_BUFFER_LOW_WATER);
+      }
+      if (channel.readyState !== 'open') {
+        throw new Error('DataChannel closed');
+      }
+      try {
+        channel.send(packetBuffer);
+        return;
+      } catch (_err) {
+        // Safari throws OperationError when send queue spikes; yield and retry
+        await waitForBufferLow(channel, FILE_BUFFER_LOW_WATER);
+        await new Promise((r) => setTimeout(r, 40 * (attempt + 1)));
+      }
+    }
+    throw new Error('Send buffer saturated');
   }
 
-  function buildHostRosterArray() {
+  function safeSendJson(channel, obj) {
+    if (!channel || channel.readyState !== 'open') return false;
+    try {
+      channel.send(JSON.stringify(obj));
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Signaling Layer (/api/signal/* + BroadcastChannel) for Auto-Reconnect Mesh
+  // ---------------------------------------------------------------------------
+  function stopSignalingLoops() {
+    if (state.signalPollTimer) {
+      clearTimeout(state.signalPollTimer);
+      state.signalPollTimer = null;
+    }
+    if (state.signalBroadcastChannel) {
+      try {
+        state.signalBroadcastChannel.close();
+      } catch (_err) {
+        // Ignore
+      }
+      state.signalBroadcastChannel = null;
+    }
+  }
+
+  function sendSignalToPeer(toId, payload) {
+    if (!state.roomId || !toId) return;
+    if (state.signalBroadcastChannel) {
+      try {
+        state.signalBroadcastChannel.postMessage({
+          type: 'signal',
+          roomId: state.roomId,
+          fromId: state.selfId,
+          fromName: state.selfName,
+          toId,
+          payload,
+        });
+      } catch (_err) {
+        // Ignore
+      }
+    }
+
+    // Relay over HTTP signaling if reachable
+    fetch('/api/signal/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        roomId: state.roomId,
+        fromId: state.selfId,
+        fromName: state.selfName,
+        toId,
+        payload,
+      }),
+    }).catch(() => {});
+
+    // Also relay via any connected peer's DataChannel if present (mesh bridge)
+    state.peers.forEach((viaSlot) => {
+      if (viaSlot.connected && viaSlot.dc && viaSlot.dc.readyState === 'open' && viaSlot.id !== toId) {
+        safeSendJson(viaSlot.dc, {
+          kind: 'mesh-signal',
+          toId,
+          fromId: state.selfId,
+          fromName: state.selfName,
+          toneIndex: state.selfToneIndex,
+          payload,
+        });
+      }
+    });
+  }
+
+  function startSignalingForRoom(roomId) {
+    stopSignalingLoops();
+    if (!roomId) return;
+
+    // 1) Local same-device multi-tab discovery
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        const bc = new BroadcastChannel(`lanbridge-mesh-${roomId}`);
+        state.signalBroadcastChannel = bc;
+        bc.onmessage = (evt) => {
+          const msg = evt.data || {};
+          if (!msg || msg.roomId !== state.roomId || msg.fromId === state.selfId) return;
+          if (msg.type === 'presence') {
+            ensureKnownPeer(msg.fromId, msg.fromName, msg.toneIndex);
+            maybeConnectToMeshPeer(msg.fromId, msg.fromName, msg.toneIndex);
+          } else if (msg.type === 'signal' && msg.toId === state.selfId) {
+            handleIncomingMeshSignal(msg.fromId, msg.fromName, msg.toneIndex, msg.payload);
+          }
+        };
+        bc.postMessage({
+          type: 'presence',
+          roomId,
+          fromId: state.selfId,
+          fromName: state.selfName,
+          toneIndex: state.selfToneIndex,
+        });
+      } catch (_err) {
+        // Ignore
+      }
+    }
+
+    // 2) HTTP /api/signal polling (resilient when offline)
+    joinHttpRoomSignal(roomId);
+    scheduleNextSignalPoll(SIGNAL_POLL_FAST_MS);
+  }
+
+  async function joinHttpRoomSignal(roomId) {
+    try {
+      const res = await fetch('/api/signal/join', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roomId,
+          peerId: state.selfId,
+          name: state.selfName,
+          toneIndex: state.selfToneIndex,
+        }),
+      });
+      if (!res.ok) return;
+      state.serverSignalingAvailable = true;
+      const data = await res.json();
+      if (Array.isArray(data.peers)) {
+        reconcileDiscoveredPeers(data.peers);
+      }
+    } catch (_err) {
+      state.serverSignalingAvailable = false;
+    }
+  }
+
+  function scheduleNextSignalPoll(delayMs) {
+    if (state.signalPollTimer) clearTimeout(state.signalPollTimer);
+    if (!state.roomId) return;
+    state.signalPollTimer = setTimeout(() => {
+      pollSignalOnce();
+    }, delayMs);
+  }
+
+  async function pollSignalOnce() {
+    if (!state.roomId || state.signalPollBusy) return;
+    state.signalPollBusy = true;
+
+    if (state.signalBroadcastChannel) {
+      try {
+        state.signalBroadcastChannel.postMessage({
+          type: 'presence',
+          roomId: state.roomId,
+          fromId: state.selfId,
+          fromName: state.selfName,
+          toneIndex: state.selfToneIndex,
+        });
+      } catch (_err) {
+        // Ignore
+      }
+    }
+
+    try {
+      const qs = new URLSearchParams({
+        roomId: state.roomId,
+        peerId: state.selfId,
+        name: state.selfName,
+      });
+      const res = await fetch(`/api/signal/poll?${qs.toString()}`);
+      if (res.ok) {
+        state.serverSignalingAvailable = true;
+        const data = await res.json();
+        if (Array.isArray(data.messages)) {
+          for (let i = 0; i < data.messages.length; i++) {
+            const m = data.messages[i];
+            if (m.fromId && m.fromId !== state.selfId) {
+              await handleIncomingMeshSignal(m.fromId, m.fromName, 0, m.payload);
+            }
+          }
+        }
+        if (Array.isArray(data.peers)) {
+          reconcileDiscoveredPeers(data.peers);
+        }
+      }
+    } catch (_err) {
+      state.serverSignalingAvailable = false;
+    } finally {
+      state.signalPollBusy = false;
+      const online = getOnlinePeerCount();
+      const nextDelay = online === 0 ? SIGNAL_POLL_FAST_MS : SIGNAL_POLL_IDLE_MS;
+      scheduleNextSignalPoll(nextDelay);
+    }
+  }
+
+  function reconcileDiscoveredPeers(peersList) {
+    for (let i = 0; i < peersList.length; i++) {
+      const p = peersList[i];
+      const pid = p.peerId || p.id;
+      if (!pid || pid === state.selfId) continue;
+      ensureKnownPeer(pid, p.name || 'Peer', typeof p.toneIndex === 'number' ? p.toneIndex : 0);
+      maybeConnectToMeshPeer(pid, p.name || 'Peer', typeof p.toneIndex === 'number' ? p.toneIndex : 0);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Equal-Peer WebRTC Mesh Management
+  // ---------------------------------------------------------------------------
+  function ensureKnownPeer(peerId, name, toneIndex) {
+    if (!peerId || peerId === state.selfId) return null;
+    let info = state.knownPeers.get(peerId);
+    if (!info) {
+      info = {
+        id: peerId,
+        name: name || 'Peer',
+        toneIndex: typeof toneIndex === 'number' ? toneIndex : 0,
+        connected: false,
+      };
+      state.knownPeers.set(peerId, info);
+      persistRoomState();
+    } else {
+      if (name && name !== 'Peer') info.name = name;
+      if (typeof toneIndex === 'number') info.toneIndex = toneIndex;
+    }
+    return info;
+  }
+
+  function getOnlinePeerCount() {
+    let count = 0;
+    state.peers.forEach((slot) => {
+      if (slot.connected && slot.dc && slot.dc.readyState === 'open') count++;
+    });
+    return count;
+  }
+
+  function refreshConnectionStatus() {
+    if (!state.roomId) {
+      setStatus(STATUS.IDLE, 'neutral');
+      return;
+    }
+    const online = getOnlinePeerCount();
+    if (online > 0) {
+      setStatus(`${online + 1} peers connected · Wi-Fi Mesh`, 'connected');
+    } else if (state.messages.length > 0) {
+      setStatus(STATUS.SAVED_OFFLINE, 'working');
+    } else {
+      setStatus(STATUS.WAITING_SCAN, 'working');
+    }
+  }
+
+  function closePeerSlot(peerId, suppressNotice = false) {
+    const slot = state.peers.get(peerId);
+    if (!slot) return;
+    const wasConnected = slot.connected;
+    slot.connected = false;
+    state.peers.delete(peerId);
+
+    // Fail any partial incoming file transfers cleanly instead of hanging
+    slot.incomingFiles.forEach((rec) => {
+      if (rec.msg && !rec.msg.complete) {
+        rec.msg.failed = true;
+        persistMessageRecord(rec.msg);
+      }
+      idbDeleteByIndex('chunks', 'by_transfer', rec.transferKey);
+    });
+    slot.incomingFiles.clear();
+
+    if (slot.dc) {
+      try {
+        slot.dc.close();
+      } catch (_err) {
+        // Ignore
+      }
+    }
+    if (slot.pc) {
+      try {
+        slot.pc.close();
+      } catch (_err) {
+        // Ignore
+      }
+    }
+
+    const kp = state.knownPeers.get(peerId);
+    if (kp) kp.connected = false;
+
+    updateRosterUi();
+    updateConversationHeader();
+    refreshConnectionStatus();
+
+    if (wasConnected && !suppressNotice) {
+      appendSystemNotice(`${slot.name} went offline.`);
+      renderMessages();
+    }
+  }
+
+  function createMeshPeerSlot(peerId, name, toneIndex) {
+    const existing = state.peers.get(peerId);
+    if (existing) {
+      if (name) existing.name = name;
+      return existing;
+    }
+
+    const kp = ensureKnownPeer(peerId, name, toneIndex);
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    const polite = state.selfId > peerId;
+
+    const slot = {
+      id: peerId,
+      name: (kp && kp.name) || name || 'Peer',
+      toneIndex: (kp && kp.toneIndex) || toneIndex || 0,
+      pc,
+      dc: null,
+      connected: false,
+      makingOffer: false,
+      ignoreOffer: false,
+      polite,
+      nextOutSeq: 1,
+      incomingFiles: new Map(),
+      createdAt: Date.now(),
+    };
+
+    state.peers.set(peerId, slot);
+
+    pc.onicecandidate = (evt) => {
+      if (evt.candidate) {
+        sendSignalToPeer(peerId, { kind: 'ice', candidate: evt.candidate.toJSON() });
+      }
+    };
+
+    pc.onnegotiationneeded = async () => {
+      if (slot.polite) return; // Non-polite peer leads offer creation to avoid glare
+      try {
+        slot.makingOffer = true;
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        sendSignalToPeer(peerId, {
+          kind: 'sdp',
+          description: pc.localDescription.toJSON(),
+          name: state.selfName,
+          toneIndex: state.selfToneIndex,
+        });
+      } catch (_err) {
+        // Ignore transient negotiation errors
+      } finally {
+        slot.makingOffer = false;
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      const s = pc.iceConnectionState;
+      if (s === 'connected' || s === 'completed') {
+        refreshConnectionStatus();
+      } else if (s === 'failed' || s === 'closed') {
+        closePeerSlot(peerId, false);
+      }
+    };
+
+    pc.ondatachannel = (evt) => {
+      if (evt.channel) {
+        wireMeshDataChannel(slot, evt.channel);
+      }
+    };
+
+    return slot;
+  }
+
+  function maybeConnectToMeshPeer(peerId, name, toneIndex) {
+    if (!state.roomId || !peerId || peerId === state.selfId) return;
+    const existing = state.peers.get(peerId);
+    if (existing) {
+      if (existing.connected) return;
+      // Expire stuck connecting slots after 14s so reconnect retries cleanly
+      if (Date.now() - existing.createdAt < 14000) return;
+      closePeerSlot(peerId, true);
+    }
+
+    const slot = createMeshPeerSlot(peerId, name, toneIndex);
+    // Deterministic initiator creates the DataChannel
+    if (state.selfId < peerId && !slot.dc) {
+      const dc = slot.pc.createDataChannel(DATA_CHANNEL_NAME, { ordered: true });
+      wireMeshDataChannel(slot, dc);
+    }
+  }
+
+  async function handleIncomingMeshSignal(fromId, fromName, toneIndex, payload) {
+    if (!state.roomId || !fromId || fromId === state.selfId || !payload) return;
+
+    let slot = state.peers.get(fromId);
+    if (!slot || slot.pc.signalingState === 'closed') {
+      slot = createMeshPeerSlot(fromId, fromName, toneIndex);
+    }
+    if (payload.name) slot.name = payload.name;
+    ensureKnownPeer(fromId, slot.name, typeof payload.toneIndex === 'number' ? payload.toneIndex : slot.toneIndex);
+
+    const pc = slot.pc;
+
+    try {
+      if (payload.kind === 'sdp' && payload.description) {
+        const desc = payload.description;
+        const offerCollision =
+          desc.type === 'offer' && (slot.makingOffer || pc.signalingState !== 'stable');
+        slot.ignoreOffer = !slot.polite && offerCollision;
+        if (slot.ignoreOffer) return;
+
+        if (offerCollision) {
+          await Promise.all([
+            pc.setLocalDescription({ type: 'rollback' }).catch(() => {}),
+            pc.setRemoteDescription(new RTCSessionDescription(desc)),
+          ]);
+        } else {
+          await pc.setRemoteDescription(new RTCSessionDescription(desc));
+        }
+
+        if (desc.type === 'offer') {
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          sendSignalToPeer(fromId, {
+            kind: 'sdp',
+            description: pc.localDescription.toJSON(),
+            name: state.selfName,
+            toneIndex: state.selfToneIndex,
+          });
+        }
+      } else if (payload.kind === 'ice' && payload.candidate) {
+        try {
+          await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+        } catch (err) {
+          if (!slot.ignoreOffer) {
+            // Ignore benign out-of-order candidate before remote description
+          }
+        }
+      }
+    } catch (_err) {
+      // If peer connection became invalid, allow cleanup on next poll
+    }
+  }
+
+  function buildActivePeerList() {
     const list = [
       {
-        id: 'host',
+        id: state.selfId,
         name: state.selfName,
-        role: 'Host',
-        connected: true,
-        toneIndex: -1,
+        toneIndex: state.selfToneIndex,
       },
     ];
-    state.peers.forEach((peer) => {
-      if (peer.connected) {
-        list.push({
-          id: peer.id,
-          name: peer.name,
-          role: 'Guest',
-          connected: true,
-          toneIndex: peer.toneIndex,
-        });
+    state.peers.forEach((slot) => {
+      if (slot.connected) {
+        list.push({ id: slot.id, name: slot.name, toneIndex: slot.toneIndex });
       }
     });
     return list;
   }
 
-  function broadcastHostRoster() {
-    if (state.role !== 'host') return;
-    const roster = buildHostRosterArray();
-    state.roster = roster;
-    const payload = JSON.stringify({ kind: 'roster', peers: roster });
-    state.peers.forEach((peer) => {
-      if (peer.connected && peer.dc && peer.dc.readyState === 'open') {
-        peer.dc.send(payload);
+  function wireMeshDataChannel(slot, dc) {
+    slot.dc = dc;
+    configureDataChannelBuffers(dc);
+
+    dc.onopen = () => {
+      configureDataChannelBuffers(dc);
+      const wasConnected = slot.connected;
+      slot.connected = true;
+      state.peers.set(slot.id, slot);
+      const kp = ensureKnownPeer(slot.id, slot.name, slot.toneIndex);
+      if (kp) kp.connected = true;
+
+      // Send peer identity, mesh peer list, and recent message UIDs for catch-up
+      safeSendJson(dc, {
+        kind: 'peer-hello',
+        peerId: state.selfId,
+        name: state.selfName,
+        toneIndex: state.selfToneIndex,
+        roomId: state.roomId,
+      });
+
+      safeSendJson(dc, {
+        kind: 'peer-list',
+        peers: buildActivePeerList(),
+      });
+
+      const recentUids = state.messages
+        .filter((m) => m.direction !== 'system' && m.kind !== 'file' && m.uid)
+        .slice(-200)
+        .map((m) => m.uid);
+      safeSendJson(dc, {
+        kind: 'history-digest',
+        uids: recentUids,
+      });
+
+      refreshConnectionStatus();
+      updateRosterUi();
+      updateConversationHeader();
+
+      if (!wasConnected) {
+        showToast(`${slot.name} connected`);
       }
-    });
-    updateRosterUi();
-    updateConversationHeader();
+    };
+
+    dc.onmessage = (evt) => {
+      if (evt.data instanceof ArrayBuffer || ArrayBuffer.isView(evt.data)) {
+        const buffer = evt.data instanceof ArrayBuffer ? evt.data : evt.data.buffer;
+        if (buffer.byteLength < 4) return;
+        const seq = new DataView(buffer).getUint32(0, false);
+        const payload = new Uint8Array(buffer, 4);
+        handleIncomingFileChunk(slot, seq, payload);
+        return;
+      }
+
+      let packet;
+      try {
+        packet = JSON.parse(evt.data);
+      } catch (_err) {
+        return;
+      }
+
+      if (packet.kind === 'ping') {
+        safeSendJson(dc, { kind: 'pong', ts: packet.ts || Date.now() });
+        return;
+      }
+
+      if (packet.kind === 'pong') {
+        refreshConnectionStatus();
+        return;
+      }
+
+      if (packet.kind === 'peer-hello') {
+        if (packet.name) slot.name = packet.name;
+        if (typeof packet.toneIndex === 'number') slot.toneIndex = packet.toneIndex;
+        ensureKnownPeer(slot.id, slot.name, slot.toneIndex);
+        updateRosterUi();
+        updateConversationHeader();
+        return;
+      }
+
+      if (packet.kind === 'peer-list' && Array.isArray(packet.peers)) {
+        reconcileDiscoveredPeers(packet.peers);
+        return;
+      }
+
+      if (packet.kind === 'mesh-signal') {
+        if (packet.toId === state.selfId && packet.fromId) {
+          handleIncomingMeshSignal(
+            packet.fromId,
+            packet.fromName || 'Peer',
+            packet.toneIndex || 0,
+            packet.payload
+          );
+        } else if (packet.toId) {
+          const targetSlot = state.peers.get(packet.toId);
+          if (targetSlot && targetSlot.connected && targetSlot.dc && targetSlot.dc.readyState === 'open') {
+            safeSendJson(targetSlot.dc, packet);
+          }
+        }
+        return;
+      }
+
+      if (packet.kind === 'history-digest' && Array.isArray(packet.uids)) {
+        const peerHas = new Set(packet.uids);
+        const missing = state.messages
+          .filter(
+            (m) =>
+              m.direction !== 'system' &&
+              m.kind !== 'file' &&
+              m.uid &&
+              !peerHas.has(m.uid) &&
+              (m.targetId === 'all' || !m.targetId || m.targetId === slot.id || m.fromId === slot.id)
+          )
+          .slice(-80)
+          .map((m) => ({
+            uid: m.uid,
+            kind: m.kind,
+            fromId: m.fromId,
+            fromName: m.fromName,
+            toneIndex: m.toneIndex,
+            targetId: m.targetId || 'all',
+            body: m.body,
+            ts: m.timestamp,
+            bytes: m.bytes,
+          }));
+        if (missing.length > 0) {
+          safeSendJson(dc, { kind: 'history-patch', items: missing });
+        }
+        return;
+      }
+
+      if (packet.kind === 'history-patch' && Array.isArray(packet.items)) {
+        let added = 0;
+        packet.items.forEach((item) => {
+          if (!item || !item.uid || state.messageUids.has(item.uid)) return;
+          if (item.targetId && item.targetId !== 'all' && item.targetId !== state.selfId && item.fromId !== state.selfId) {
+            return;
+          }
+          const dir = item.fromId === state.selfId ? 'out' : 'in';
+          insertMessageObject(
+            {
+              uid: item.uid,
+              direction: dir,
+              kind: item.kind === 'json' ? 'json' : 'text',
+              fromId: item.fromId || slot.id,
+              fromName: item.fromName || slot.name,
+              toneIndex: typeof item.toneIndex === 'number' ? item.toneIndex : slot.toneIndex,
+              targetId: item.targetId || 'all',
+              body: item.body,
+              timestamp: item.ts || Date.now(),
+              bytes: item.bytes || 0,
+            },
+            { skipRender: true, persist: true }
+          );
+          added++;
+        });
+        if (added > 0) {
+          state.messages.sort((a, b) => a.timestamp - b.timestamp);
+          renderMessages();
+        }
+        return;
+      }
+
+      if (packet.kind === 'file-start') {
+        handleIncomingFileStart(slot, packet);
+        return;
+      }
+
+      if (packet.kind === 'file-end') {
+        handleIncomingFileEnd(slot, packet);
+        return;
+      }
+
+      if (packet.kind === 'text' || packet.kind === 'json') {
+        addMessage({
+          uid: packet.uid || `${slot.id}-${packet.ts || Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          direction: 'in',
+          kind: packet.kind,
+          fromId: packet.fromId || slot.id,
+          fromName: packet.fromName || slot.name,
+          toneIndex: typeof packet.toneIndex === 'number' ? packet.toneIndex : slot.toneIndex,
+          targetId: packet.targetId || 'all',
+          body: packet.body,
+          timestamp: packet.ts || Date.now(),
+          bytes: evt.data.length,
+        });
+      }
+    };
+
+    dc.onclose = () => {
+      closePeerSlot(slot.id, false);
+    };
+
+    dc.onerror = () => {
+      closePeerSlot(slot.id, false);
+    };
   }
 
-  function discardPendingInvite() {
-    stopCameraScanner();
-    if (state.pendingInvite) {
-      const slot = state.pendingInvite;
-      state.pendingInvite = null;
-      if (slot.dc) {
-        try {
-          slot.dc.close();
-        } catch (_err) {
-          // Ignore
+  // ---------------------------------------------------------------------------
+  // Room Lifecycle (Create, Join Static Room, Auto-Restore on Open)
+  // ---------------------------------------------------------------------------
+  async function enterRoom(roomId, options = {}) {
+    if (!roomId) return;
+
+    // Close existing transient connections without wiping room if switching
+    if (state.roomId && state.roomId !== roomId) {
+      closeAllPeerConnections();
+    }
+
+    state.roomId = roomId;
+    state.activeTarget = 'all';
+    state.streamFilter = 'all';
+    state.messages = [];
+    state.messageUids.clear();
+    state.knownPeers.clear();
+    revokePreviewUrls();
+
+    // Load saved room state & messages from IndexedDB
+    const savedRoom = await idbGet('rooms', roomId);
+    if (savedRoom && Array.isArray(savedRoom.knownPeers)) {
+      savedRoom.knownPeers.forEach((p) => {
+        if (p && p.id && p.id !== state.selfId) {
+          state.knownPeers.set(p.id, {
+            id: p.id,
+            name: p.name || 'Peer',
+            toneIndex: typeof p.toneIndex === 'number' ? p.toneIndex : 0,
+            connected: false,
+          });
         }
+      });
+    }
+
+    const savedMsgs = await idbGetAllByIndex('messages', 'by_room', roomId);
+    savedMsgs.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+
+    for (let i = 0; i < savedMsgs.length; i++) {
+      const m = savedMsgs[i];
+      if (!m || !m.uid) continue;
+      // If a file transfer was interrupted when app closed previously, mark failed
+      if (m.kind === 'file' && !m.complete && !m.failed) {
+        m.failed = true;
+        await idbPut('messages', m);
       }
-      if (slot.pc) {
-        try {
-          slot.pc.close();
-        } catch (_err) {
-          // Ignore
+      insertMessageObject(m, { skipRender: true, persist: false });
+
+      // Generate lightweight preview URLs only for modest saved images
+      if (m.kind === 'file' && m.complete && m.mime && m.mime.startsWith('image/') && (m.size || 0) <= MAX_INLINE_PREVIEW_BYTES) {
+        const fileRec = await idbGet('files', m.uid);
+        if (fileRec && fileRec.blob) {
+          const url = URL.createObjectURL(fileRec.blob);
+          state.previewUrls.set(m.uid, url);
+          m.blobUrl = url;
         }
       }
     }
+
+    await persistRoomState();
+    syncSelfIdentityUi();
+    syncRoomGateAndBanner();
+    updateRosterUi();
+    updateConversationHeader();
+    renderMessages();
+    refreshConnectionStatus();
+
+    await requestWakeLock();
+    startSignalingForRoom(roomId);
+
+    if (options.showRoomScreen !== false) {
+      showScreen('sync');
+    }
+
+    if (options.openQrModal) {
+      openRoomInviteModal('room');
+    }
+  }
+
+  async function createNewRoom() {
+    const newRoomId = generateRoomId();
+    await enterRoom(newRoomId, { showRoomScreen: true, openQrModal: true });
+    showToast(`Created room ${newRoomId}`);
+  }
+
+  async function restoreSavedRoomOnBoot() {
+    let savedRoomId = '';
+    try {
+      savedRoomId = localStorage.getItem(STORAGE_KEYS.ACTIVE_ROOM) || '';
+    } catch (_err) {
+      savedRoomId = '';
+    }
+    if (!savedRoomId) return;
+
+    await enterRoom(savedRoomId, { showRoomScreen: true, openQrModal: false });
+  }
+
+  function closeAllPeerConnections() {
+    stopSignalingLoops();
+    Array.from(state.peers.keys()).forEach((peerId) => {
+      closePeerSlot(peerId, true);
+    });
+    state.peers.clear();
+
+    if (state.pendingDirectInvite) {
+      try {
+        if (state.pendingDirectInvite.dc) state.pendingDirectInvite.dc.close();
+        if (state.pendingDirectInvite.pc) state.pendingDirectInvite.pc.close();
+      } catch (_err) {
+        // Ignore
+      }
+      state.pendingDirectInvite = null;
+    }
+
+    if (state.pendingDirectJoin) {
+      try {
+        if (state.pendingDirectJoin.dc) state.pendingDirectJoin.dc.close();
+        if (state.pendingDirectJoin.pc) state.pendingDirectJoin.pc.close();
+      } catch (_err) {
+        // Ignore
+      }
+      state.pendingDirectJoin = null;
+    }
+  }
+
+  async function leaveAndForgetRoom() {
+    const oldRoom = state.roomId;
+    stopCameraScanner();
+    closeMobileRoster();
+    el['invite-modal'].hidden = true;
+
+    if (oldRoom) {
+      fetch('/api/signal/leave', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ roomId: oldRoom, peerId: state.selfId }),
+      }).catch(() => {});
+    }
+
+    closeAllPeerConnections();
+    state.roomId = null;
+    state.knownPeers.clear();
+    state.activeTarget = 'all';
+    state.streamFilter = 'all';
+    state.messages = [];
+    state.messageUids.clear();
+    state.outgoingFileQueue = [];
+    state.isSendingFile = false;
+    revokePreviewUrls();
+
+    try {
+      localStorage.removeItem(STORAGE_KEYS.ACTIVE_ROOM);
+    } catch (_err) {
+      // Ignore
+    }
+
+    syncSelfIdentityUi();
+    syncRoomGateAndBanner();
+    releaseWakeLock();
+    setStatus(STATUS.IDLE, 'neutral');
+    showScreen('home');
+    renderMessages();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Room Invite Modal: Permanent Static Room QR + Offline Direct QR Fallback
+  // ---------------------------------------------------------------------------
+  function setInviteMode(mode) {
+    state.inviteMode = mode;
+    el['btn-invite-mode-room'].classList.toggle('is-active', mode === 'room');
+    el['btn-invite-mode-direct'].classList.toggle('is-active', mode === 'direct');
+    el['invite-mode-room'].hidden = mode !== 'room';
+    el['invite-mode-direct'].hidden = mode !== 'direct';
+
+    if (mode === 'room') {
+      stopCameraScanner();
+      renderStaticRoomQr();
+    } else {
+      startDirectOfferPreparation();
+    }
+  }
+
+  function renderStaticRoomQr() {
+    if (!state.roomId) return;
+    const roomPayload = `${ROOM_PREFIX}${state.roomId}`;
+    renderQrToCanvas(el['room-qr-canvas'], roomPayload);
+    el['room-code-text'].value = state.roomId;
+    el['room-qr-meta'].textContent = `${roomPayload} · Same QR anytime`;
+  }
+
+  function openRoomInviteModal(defaultMode = 'room') {
+    if (!state.roomId) {
+      createNewRoom();
+      return;
+    }
+    el['invite-modal'].hidden = false;
+    setInviteMode(defaultMode);
   }
 
   function closeInviteModal() {
-    discardPendingInvite();
+    stopCameraScanner();
+    if (state.pendingDirectInvite) {
+      const p = state.pendingDirectInvite;
+      state.pendingDirectInvite = null;
+      try {
+        if (p.dc) p.dc.close();
+        if (p.pc) p.pc.close();
+      } catch (_err) {
+        // Ignore
+      }
+    }
     el['invite-modal'].hidden = true;
-    const connectedCount = buildHostRosterArray().length;
-    setStatus(connectedCount > 1 ? STATUS.CONNECTED : STATUS.WAITING_SCAN, connectedCount > 1 ? 'connected' : 'working');
+    refreshConnectionStatus();
   }
 
   function updateInviteStepper(step) {
@@ -1123,9 +2196,8 @@
     const s3 = el['invite-stepper-3'];
     if (!s1 || !s2 || !s3) return;
     [s1, s2, s3].forEach((node) => node.classList.remove('is-active', 'is-done'));
-    if (step === 1) {
-      s1.classList.add('is-active');
-    } else if (step === 2) {
+    if (step === 1) s1.classList.add('is-active');
+    else if (step === 2) {
       s1.classList.add('is-done');
       s2.classList.add('is-active');
     } else if (step === 3) {
@@ -1140,69 +2212,60 @@
     const s2 = el['join-stepper-2'];
     if (!s1 || !s2) return;
     [s1, s2].forEach((node) => node.classList.remove('is-active', 'is-done'));
-    if (step === 1) {
-      s1.classList.add('is-active');
-    } else if (step === 2) {
+    if (step === 1) s1.classList.add('is-active');
+    else if (step === 2) {
       s1.classList.add('is-done');
       s2.classList.add('is-active');
     }
   }
 
-  async function openInviteModalForNewGuest() {
-    if (state.role !== 'host') return;
-    discardPendingInvite();
+  async function startDirectOfferPreparation() {
+    if (state.pendingDirectInvite) {
+      try {
+        if (state.pendingDirectInvite.dc) state.pendingDirectInvite.dc.close();
+        if (state.pendingDirectInvite.pc) state.pendingDirectInvite.pc.close();
+      } catch (_err) {
+        // Ignore
+      }
+    }
 
-    const guestNum = state.nextPeerNum++;
-    const slotId = `peer-${guestNum}`;
-    const slot = {
-      id: slotId,
-      name: `Guest ${guestNum}`,
-      toneIndex: (guestNum - 1) % 5,
+    const tempSlot = {
+      tempId: `direct-${Date.now()}`,
       pc: null,
       dc: null,
-      connected: false,
-      nextOutSeq: 1,
-      incomingFiles: new Map(),
       offerCode: '',
     };
-    state.pendingInvite = slot;
+    state.pendingDirectInvite = tempSlot;
 
-    el['invite-slot-subtitle'].textContent = `Inviting Guest #${guestNum} to join this room`;
     updateInviteStepper(1);
     el['invite-step-prep'].hidden = false;
     el['invite-step-qr'].hidden = true;
     el['invite-step-scan'].hidden = true;
     el['host-ice-warning'].hidden = true;
     el['host-answer-paste'].value = '';
-    el['invite-modal'].hidden = false;
-
-    setStatus(STATUS.GATHERING, 'working');
 
     try {
       const cameraGranted = await primeCameraPermissionForLocalIPs();
-      if (state.pendingInvite !== slot) return; // User cancelled modal while waiting
+      if (state.pendingDirectInvite !== tempSlot) return;
 
       const pc = new RTCPeerConnection({ iceServers: [] });
-      slot.pc = pc;
-
+      tempSlot.pc = pc;
       const dc = pc.createDataChannel(DATA_CHANNEL_NAME, { ordered: true });
-      slot.dc = dc;
-      wireHostPeerSlot(slot, pc, dc);
+      tempSlot.dc = dc;
 
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       await waitForIceGatheringComplete(pc);
-      if (state.pendingInvite !== slot) return;
+      if (state.pendingDirectInvite !== tempSlot) return;
 
       const localDesc = pc.localDescription;
       const candStats = inspectLocalCandidates(localDesc.sdp);
       const encodedOffer = encodeSignalPayload(localDesc);
-      slot.offerCode = encodedOffer;
+      tempSlot.offerCode = encodedOffer;
 
       const qrInfo = renderQrToCanvas(el['host-qr-canvas'], encodedOffer);
       el['host-offer-text'].value = encodedOffer;
-      el['host-qr-meta'].textContent = `${encodedOffer.length} chars · ${candStats.hostCount} local candidate${candStats.hostCount === 1 ? '' : 's'} · QR v${Math.ceil((qrInfo.moduleCount - 17) / 4)}`;
-
+      el['host-qr-meta'].textContent = `${encodedOffer.length} chars · ${candStats.hostCount} candidate${candStats.hostCount === 1 ? '' : 's'} · QR v${Math.ceil((qrInfo.moduleCount - 17) / 4)}`;
       if (!cameraGranted || (candStats.ipv4Count === 0 && candStats.mdnsCount > 0)) {
         el['host-ice-warning'].hidden = false;
       }
@@ -1210,321 +2273,17 @@
       el['invite-step-prep'].hidden = true;
       el['invite-step-qr'].hidden = false;
       updateInviteStepper(2);
-      setStatus(STATUS.WAITING_SCAN, 'working');
     } catch (err) {
-      showToast(`Could not create invite: ${err.message}`);
-      closeInviteModal();
+      showToast(`Direct QR error: ${err.message}`);
+      setInviteMode('room');
     }
-  }
-
-  async function attemptHostIceRestart(slot) {
-    if (!slot || !slot.pc || !slot.dc || slot.dc.readyState !== 'open') return;
-    try {
-      const offer = await slot.pc.createOffer({ iceRestart: true });
-      await slot.pc.setLocalDescription(offer);
-      await waitForIceGatheringComplete(slot.pc);
-      if (slot.dc.readyState === 'open' && slot.pc.localDescription) {
-        slot.dc.send(
-          JSON.stringify({
-            kind: 'ice-offer',
-            sdp: slot.pc.localDescription.sdp,
-          })
-        );
-      }
-    } catch (_err) {
-      // Ignore transient ICE restart errors
-    }
-  }
-
-  function wireHostPeerSlot(slot, pc, dc) {
-    configureDataChannelBuffers(dc);
-
-    const handleDisconnect = () => {
-      if (!slot.connected) return;
-      slot.connected = false;
-      state.peers.delete(slot.id);
-      if (state.activeTarget === slot.id) {
-        state.activeTarget = 'all';
-      }
-      broadcastHostRoster();
-      appendSystemNotice(`${slot.name} left the room.`);
-      if (buildHostRosterArray().length <= 1) {
-        setStatus(STATUS.WAITING_SCAN, 'working');
-      }
-    };
-
-    pc.oniceconnectionstatechange = () => {
-      const iceState = pc.iceConnectionState;
-      if (state.pendingInvite === slot) {
-        const msg =
-          iceState === 'checking'
-            ? 'Checking local Wi-Fi route...'
-            : iceState === 'failed'
-            ? 'ICE failed — ensure both devices are on the same Wi-Fi without AP isolation and Camera permission is allowed.'
-            : `ICE state: ${iceState}`;
-        el['host-scan-status'].textContent = msg;
-        el['invite-slot-subtitle'].textContent = msg;
-      }
-
-      if (iceState === 'connected' || iceState === 'completed') {
-        if (slot.connected) {
-          setStatus(STATUS.CONNECTED, 'connected');
-        }
-      } else if (iceState === 'disconnected') {
-        // Transient on iOS app-switch; keep slot alive so foreground recovery can resume
-        if (slot.connected) {
-          setStatus(STATUS.CONNECTING, 'working');
-        }
-      } else if (iceState === 'failed' || iceState === 'closed') {
-        handleDisconnect();
-      }
-    };
-
-    dc.onopen = () => {
-      configureDataChannelBuffers(dc);
-      slot.connected = true;
-      state.peers.set(slot.id, slot);
-
-      if (state.pendingInvite === slot) {
-        state.pendingInvite = null;
-        stopCameraScanner();
-        el['invite-modal'].hidden = true;
-      }
-
-      // Assign ID and share Host identity immediately
-      dc.send(
-        JSON.stringify({
-          kind: 'welcome',
-          assignedId: slot.id,
-          hostId: 'host',
-          hostName: state.selfName,
-        })
-      );
-
-      setStatus(STATUS.CONNECTED, 'connected');
-      broadcastHostRoster();
-      showToast(`${slot.name} connected`);
-    };
-
-    dc.onmessage = (evt) => {
-      if (evt.data instanceof ArrayBuffer || ArrayBuffer.isView(evt.data)) {
-        const buffer = evt.data instanceof ArrayBuffer ? evt.data : evt.data.buffer;
-        if (buffer.byteLength < 4) return;
-        const seq = new DataView(buffer).getUint32(0, false);
-        const payload = new Uint8Array(buffer, 4);
-        hostHandleIncomingFileChunk(slot, seq, payload);
-        return;
-      }
-
-      let packet;
-      try {
-        packet = JSON.parse(evt.data);
-      } catch (_err) {
-        return;
-      }
-
-      if (packet.kind === 'ping') {
-        try {
-          dc.send(JSON.stringify({ kind: 'pong', ts: packet.ts || Date.now() }));
-        } catch (_err) {
-          // Ignore
-        }
-        return;
-      }
-
-      if (packet.kind === 'pong') {
-        if (slot.connected) setStatus(STATUS.CONNECTED, 'connected');
-        return;
-      }
-
-      if (packet.kind === 'request-ice-restart') {
-        attemptHostIceRestart(slot);
-        return;
-      }
-
-      if (packet.kind === 'ice-answer' && packet.sdp) {
-        slot.pc
-          .setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: packet.sdp }))
-          .catch(() => {});
-        return;
-      }
-
-      if (packet.kind === 'hello') {
-        const cleanName = (packet.fromName || '').trim();
-        if (cleanName) slot.name = cleanName;
-        broadcastHostRoster();
-        appendSystemNotice(`${slot.name} joined the room.`);
-        return;
-      }
-
-      if (packet.kind === 'file-start') {
-        hostHandleIncomingFileStart(slot, packet);
-        return;
-      }
-
-      if (packet.kind === 'file-end') {
-        hostHandleIncomingFileEnd(slot, packet);
-        return;
-      }
-
-      if (packet.kind === 'text' || packet.kind === 'json') {
-        const msg = {
-          direction: 'in',
-          kind: packet.kind,
-          fromId: slot.id,
-          fromName: slot.name,
-          toneIndex: slot.toneIndex,
-          targetId: packet.targetId || 'all',
-          body: packet.body,
-          timestamp: packet.ts || Date.now(),
-          bytes: evt.data.length,
-        };
-
-        // Display locally on Host if addressed to Everyone or Host
-        if (msg.targetId === 'all' || msg.targetId === 'host') {
-          addMessage(msg);
-        }
-
-        // Relay to intended remote guest(s)
-        const relayPayload = JSON.stringify({
-          kind: msg.kind,
-          fromId: slot.id,
-          fromName: slot.name,
-          toneIndex: slot.toneIndex,
-          targetId: msg.targetId,
-          body: msg.body,
-          ts: msg.timestamp,
-        });
-
-        state.peers.forEach((other) => {
-          if (!other.connected || !other.dc || other.dc.readyState !== 'open') return;
-          if (other.id === slot.id) return;
-          if (msg.targetId === 'all' || msg.targetId === other.id) {
-            other.dc.send(relayPayload);
-          }
-        });
-      }
-    };
-
-    dc.onclose = handleDisconnect;
-  }
-
-  function hostHandleIncomingFileStart(fromSlot, packet) {
-    const targetId = packet.targetId || 'all';
-    const ts = packet.ts || Date.now();
-    const shouldHostKeep = targetId === 'all' || targetId === 'host';
-
-    let localMsg = null;
-    if (shouldHostKeep) {
-      localMsg = addMessage({
-        direction: 'in',
-        kind: 'file',
-        fromId: fromSlot.id,
-        fromName: fromSlot.name,
-        toneIndex: fromSlot.toneIndex,
-        targetId,
-        name: packet.name || 'received-file',
-        mime: packet.mime || 'application/octet-stream',
-        size: Number(packet.size) || 0,
-        transferred: 0,
-        complete: false,
-        blobUrl: null,
-        timestamp: ts,
-        bytes: Number(packet.size) || 0,
-      });
-    }
-
-    const relays = [];
-    state.peers.forEach((other) => {
-      if (!other.connected || !other.dc || other.dc.readyState !== 'open') return;
-      if (other.id === fromSlot.id) return;
-      if (targetId === 'all' || targetId === other.id) {
-        const relaySeq = other.nextOutSeq++;
-        other.dc.send(
-          JSON.stringify({
-            kind: 'file-start',
-            seq: relaySeq,
-            fromId: fromSlot.id,
-            fromName: fromSlot.name,
-            toneIndex: fromSlot.toneIndex,
-            targetId,
-            name: packet.name || 'received-file',
-            mime: packet.mime || 'application/octet-stream',
-            size: Number(packet.size) || 0,
-            ts,
-          })
-        );
-        relays.push({ peer: other, relaySeq });
-      }
-    });
-
-    fromSlot.incomingFiles.set(packet.seq, {
-      localMsg,
-      chunks: [],
-      relays,
-    });
-  }
-
-  function hostHandleIncomingFileChunk(fromSlot, seq, payload) {
-    const rec = fromSlot.incomingFiles.get(seq);
-    if (!rec) return;
-
-    if (rec.localMsg) {
-      rec.chunks.push(payload.slice());
-      rec.localMsg.transferred += payload.byteLength;
-      updateFileProgressInDom(rec.localMsg);
-    }
-
-    if (rec.relays.length > 0) {
-      rec.relays.forEach((target) => {
-        if (target.peer.dc && target.peer.dc.readyState === 'open') {
-          const outBuf = new ArrayBuffer(4 + payload.byteLength);
-          new DataView(outBuf).setUint32(0, target.relaySeq, false);
-          new Uint8Array(outBuf, 4).set(payload);
-          target.peer.dc.send(outBuf);
-        }
-      });
-    }
-  }
-
-  function hostHandleIncomingFileEnd(fromSlot, packet) {
-    const rec = fromSlot.incomingFiles.get(packet.seq);
-    if (!rec) return;
-
-    if (rec.localMsg) {
-      const blob = new Blob(rec.chunks, {
-        type: rec.localMsg.mime || 'application/octet-stream',
-      });
-      const url = URL.createObjectURL(blob);
-      state.blobUrls.push(url);
-      rec.localMsg.blobUrl = url;
-      rec.localMsg.transferred = rec.localMsg.size || rec.localMsg.transferred;
-      rec.localMsg.complete = true;
-      rec.chunks = [];
-      showToast(`Received ${rec.localMsg.name} from ${fromSlot.name}`);
-    }
-
-    rec.relays.forEach((target) => {
-      if (target.peer.dc && target.peer.dc.readyState === 'open') {
-        target.peer.dc.send(
-          JSON.stringify({
-            kind: 'file-end',
-            seq: target.relaySeq,
-            ts: packet.ts || Date.now(),
-          })
-        );
-      }
-    });
-
-    fromSlot.incomingFiles.delete(packet.seq);
-    if (rec.localMsg) renderMessages();
   }
 
   function openHostAnswerScanner() {
     el['invite-step-qr'].hidden = true;
     el['invite-step-scan'].hidden = false;
     updateInviteStepper(3);
-    startCameraScanner(el['host-scan-video'], el['host-scan-status'], applyHostAnswerCode);
+    startCameraScanner(el['host-scan-video'], el['host-scan-status'], applyDirectAnswerCode);
   }
 
   function closeHostAnswerScanner() {
@@ -1534,50 +2293,64 @@
     updateInviteStepper(2);
   }
 
-  async function applyHostAnswerCode(rawCode) {
-    const slot = state.pendingInvite;
-    if (!slot || !slot.pc) return;
-
+  async function applyDirectAnswerCode(rawCode) {
+    const temp = state.pendingDirectInvite;
+    if (!temp || !temp.pc) return;
     try {
-      setStatus(STATUS.CONNECTING, 'working');
       const answerDesc = decodeSignalPayload(rawCode);
       if (answerDesc.type !== 'answer') {
-        throw new Error('Expected an Answer QR from the guest, but scanned an Offer.');
+        throw new Error('Expected an Answer QR code.');
       }
 
-      const remoteStats = inspectLocalCandidates(answerDesc.sdp);
-      await slot.pc.setRemoteDescription(new RTCSessionDescription(answerDesc));
+      const peerId = answerDesc.peerId || `P-${randomCode(8)}`;
+      const peerName = answerDesc.peerName || 'Peer';
+      const toneIndex = answerDesc.toneIndex || 0;
 
-      const statusMsg = `Handshake applied (${remoteStats.ipv4Count} IPv4 / ${remoteStats.mdnsCount} mDNS). Checking local route...`;
-      el['host-scan-status'].textContent = statusMsg;
-      el['invite-slot-subtitle'].textContent = statusMsg;
+      // Promote pending direct PC/DC into real Mesh PeerSlot
+      const pc = temp.pc;
+      const dc = temp.dc;
+      state.pendingDirectInvite = null;
 
-      setTimeout(() => {
-        if (state.pendingInvite === slot && !slot.connected) {
-          const hint =
-            remoteStats.ipv4Count === 0
-              ? 'Still connecting (no IPv4 in Guest Answer — enable Camera permission on Guest or verify same Wi-Fi).'
-              : 'Still connecting — verify both devices are on the same Wi-Fi network without client/AP isolation.';
-          el['host-scan-status'].textContent = hint;
-          el['invite-slot-subtitle'].textContent = hint;
-          showToast('Connection taking longer than usual — check Wi-Fi / permissions');
+      closePeerSlot(peerId, true);
+      const kp = ensureKnownPeer(peerId, peerName, toneIndex);
+      const slot = {
+        id: peerId,
+        name: (kp && kp.name) || peerName,
+        toneIndex,
+        pc,
+        dc,
+        connected: false,
+        makingOffer: false,
+        ignoreOffer: false,
+        polite: state.selfId > peerId,
+        nextOutSeq: 1,
+        incomingFiles: new Map(),
+        createdAt: Date.now(),
+      };
+      state.peers.set(peerId, slot);
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
+          closePeerSlot(peerId, false);
         }
-      }, 9000);
+      };
+      wireMeshDataChannel(slot, dc);
+
+      await pc.setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: answerDesc.sdp }));
+      el['host-scan-status'].textContent = 'Connecting directly over local Wi-Fi...';
+      stopCameraScanner();
+      el['invite-modal'].hidden = true;
+      showToast(`Connecting to ${peerName}...`);
     } catch (err) {
-      setStatus(STATUS.WAITING_SCAN, 'error');
       showToast(err.message);
       el['host-scan-status'].textContent = err.message;
-      el['invite-slot-subtitle'].textContent = err.message;
     }
   }
 
   // ---------------------------------------------------------------------------
-  // Guest Join Flow
+  // Join Room Flow (Supports BOTH Static Room Code LBR1:/RM- AND Offline LB1:)
   // ---------------------------------------------------------------------------
   async function startJoinFlow() {
-    resetSession({ keepScreen: true });
-    state.role = 'join';
-    syncSelfIdentityUi();
+    stopCameraScanner();
     showScreen('join');
 
     el['join-step-scan'].hidden = false;
@@ -1586,58 +2359,90 @@
     updateJoinStepper(1);
 
     setStatus(STATUS.WAITING_SCAN, 'working');
-    await requestWakeLock();
-
-    startCameraScanner(el['join-scan-video'], el['join-scan-status'], handleJoinOfferCode);
+    startCameraScanner(el['join-scan-video'], el['join-scan-status'], handleScannedOrPastedJoinInput);
   }
 
-  async function handleJoinOfferCode(rawCode) {
+  async function handleScannedOrPastedJoinInput(rawInput) {
+    const cleaned = (rawInput || '').trim();
+    if (!cleaned) {
+      showToast('Enter a Room Code or paste a QR payload.');
+      return;
+    }
+
+    // Case A: Permanent Static Room QR or Room ID (LBR1:RM-XXXX-XXXX or RM-XXXX-XXXX)
+    const staticRoomId = parseRoomCodeInput(cleaned);
+    if (staticRoomId) {
+      stopCameraScanner();
+      await enterRoom(staticRoomId, { showRoomScreen: true, openQrModal: false });
+      showToast(`Joined room ${staticRoomId}`);
+      return;
+    }
+
+    // Case B: Direct Offline Two-Way Offer QR (LB1:...)
     try {
       setStatus(STATUS.GATHERING, 'working');
-      const offerDesc = decodeSignalPayload(rawCode);
+      const offerDesc = decodeSignalPayload(cleaned);
       if (offerDesc.type !== 'offer') {
-        throw new Error('Expected an Offer QR from the Host, but scanned an Answer.');
+        throw new Error('Expected a Room Code (LBR1:) or Direct Offer (LB1:).');
       }
 
-      // Prime camera permission if user uploaded/pasted without opening camera so iOS exposes IPv4 LAN candidates
       if (!state.cameraStream) {
         await primeCameraPermissionForLocalIPs();
       }
 
+      const targetRoomId = offerDesc.roomId || generateRoomId();
+      if (state.roomId !== targetRoomId) {
+        await enterRoom(targetRoomId, { showRoomScreen: false, openQrModal: false });
+      }
+
+      const peerId = offerDesc.peerId || `P-${randomCode(8)}`;
+      const peerName = offerDesc.peerName || 'Peer';
+      const toneIndex = offerDesc.toneIndex || 0;
+
       const pc = new RTCPeerConnection({ iceServers: [] });
-      state.guestPc = pc;
+      state.pendingDirectJoin = { pc, dc: null };
+
+      const kp = ensureKnownPeer(peerId, peerName, toneIndex);
+      closePeerSlot(peerId, true);
+      const slot = {
+        id: peerId,
+        name: (kp && kp.name) || peerName,
+        toneIndex,
+        pc,
+        dc: null,
+        connected: false,
+        makingOffer: false,
+        ignoreOffer: false,
+        polite: state.selfId > peerId,
+        nextOutSeq: 1,
+        incomingFiles: new Map(),
+        createdAt: Date.now(),
+      };
+      state.peers.set(peerId, slot);
 
       pc.oniceconnectionstatechange = () => {
         const s = pc.iceConnectionState;
-        if (state.screen === 'join') {
-          if (s === 'checking') {
-            el['join-qr-meta'].textContent = 'Host scanned Answer · Checking local Wi-Fi route...';
-            setStatus(STATUS.CONNECTING, 'working');
-          } else if (s === 'failed') {
-            el['join-qr-meta'].textContent =
-              'ICE failed — check that both devices are on the same Wi-Fi without AP isolation.';
-            setStatus(STATUS.DISCONNECTED, 'error');
-          }
-        }
-        if (state.screen === 'sync') {
-          if (s === 'connected' || s === 'completed') {
-            setStatus(STATUS.CONNECTED, 'connected');
-          } else if (s === 'disconnected') {
-            setStatus(STATUS.CONNECTING, 'working');
-          } else if (s === 'failed' || s === 'closed') {
-            setStatus(STATUS.DISCONNECTED, 'error');
-            appendSystemNotice('Host disconnected from the room.');
-          }
+        if (state.screen === 'join' && s === 'checking') {
+          el['join-qr-meta'].textContent = 'Checking local Wi-Fi link...';
+          setStatus(STATUS.CONNECTING, 'working');
+        } else if (s === 'failed' || s === 'closed') {
+          closePeerSlot(peerId, false);
         }
       };
 
-      pc.ondatachannel = (event) => {
-        if (event.channel) {
-          wireGuestDataChannel(event.channel);
+      pc.ondatachannel = (evt) => {
+        if (evt.channel) {
+          state.pendingDirectJoin = null;
+          wireMeshDataChannel(slot, evt.channel);
+          const origOnOpen = evt.channel.onopen;
+          evt.channel.onopen = () => {
+            if (origOnOpen) origOnOpen();
+            showScreen('sync');
+          };
         }
       };
 
-      await pc.setRemoteDescription(new RTCSessionDescription(offerDesc));
+      await pc.setRemoteDescription(new RTCSessionDescription({ type: 'offer', sdp: offerDesc.sdp }));
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
       await waitForIceGatheringComplete(pc);
@@ -1661,196 +2466,199 @@
     }
   }
 
-  function wireGuestDataChannel(channel) {
-    state.guestDc = channel;
-    configureDataChannelBuffers(channel);
-
-    channel.onopen = () => {
-      configureDataChannelBuffers(channel);
-      stopCameraScanner();
-      el['host-add-user-wrap'].hidden = true;
-      el['btn-header-add-user'].hidden = true;
-      setStatus(STATUS.CONNECTED, 'connected');
-      showScreen('sync');
-      updateRosterUi();
-      updateConversationHeader();
-      renderMessages();
-      showToast('Joined local Wi-Fi room');
-    };
-
-    channel.onmessage = (evt) => {
-      if (evt.data instanceof ArrayBuffer || ArrayBuffer.isView(evt.data)) {
-        const buffer = evt.data instanceof ArrayBuffer ? evt.data : evt.data.buffer;
-        if (buffer.byteLength < 4) return;
-        const seq = new DataView(buffer).getUint32(0, false);
-        const payload = new Uint8Array(buffer, 4);
-        guestHandleIncomingFileChunk(seq, payload);
-        return;
-      }
-
-      let packet;
-      try {
-        packet = JSON.parse(evt.data);
-      } catch (_err) {
-        return;
-      }
-
-      if (packet.kind === 'ping') {
-        try {
-          channel.send(JSON.stringify({ kind: 'pong', ts: packet.ts || Date.now() }));
-        } catch (_err) {
-          // Ignore
-        }
-        return;
-      }
-
-      if (packet.kind === 'pong') {
-        setStatus(STATUS.CONNECTED, 'connected');
-        return;
-      }
-
-      if (packet.kind === 'ice-offer' && packet.sdp && state.guestPc) {
-        (async () => {
-          try {
-            await state.guestPc.setRemoteDescription(
-              new RTCSessionDescription({ type: 'offer', sdp: packet.sdp })
-            );
-            const answer = await state.guestPc.createAnswer();
-            await state.guestPc.setLocalDescription(answer);
-            await waitForIceGatheringComplete(state.guestPc);
-            channel.send(
-              JSON.stringify({
-                kind: 'ice-answer',
-                sdp: state.guestPc.localDescription.sdp,
-              })
-            );
-          } catch (_err) {
-            // Ignore transient renegotiation errors
-          }
-        })();
-        return;
-      }
-
-      if (packet.kind === 'welcome') {
-        state.selfId = packet.assignedId;
-        syncSelfIdentityUi();
-        channel.send(
-          JSON.stringify({
-            kind: 'hello',
-            fromId: state.selfId,
-            fromName: state.selfName,
-          })
-        );
-        return;
-      }
-
-      if (packet.kind === 'roster') {
-        state.roster = Array.isArray(packet.peers) ? packet.peers : [];
-        if (
-          state.activeTarget !== 'all' &&
-          !state.roster.some((p) => p.id === state.activeTarget)
-        ) {
-          state.activeTarget = 'all';
-        }
-        updateRosterUi();
-        updateConversationHeader();
-        return;
-      }
-
-      if (packet.kind === 'file-start') {
-        guestHandleIncomingFileStart(packet);
-        return;
-      }
-
-      if (packet.kind === 'file-end') {
-        guestHandleIncomingFileEnd(packet);
-        return;
-      }
-
-      if (packet.kind === 'text' || packet.kind === 'json') {
-        addMessage({
-          direction: 'in',
-          kind: packet.kind,
-          fromId: packet.fromId || 'host',
-          fromName: packet.fromName || 'Peer',
-          toneIndex: typeof packet.toneIndex === 'number' ? packet.toneIndex : 0,
-          targetId: packet.targetId || 'all',
-          body: packet.body,
-          timestamp: packet.ts || Date.now(),
-          bytes: evt.data.length,
-        });
-      }
-    };
-
-    channel.onclose = () => {
-      if (state.screen === 'sync') {
-        setStatus(STATUS.DISCONNECTED, 'error');
-        appendSystemNotice('Disconnected from Host.');
-      }
-    };
+  // ---------------------------------------------------------------------------
+  // Incoming & Outgoing Disk-Backed File Transfers (Large File Crash Fix)
+  // ---------------------------------------------------------------------------
+  function scheduleFileProgressUpdate(msg) {
+    if (!msg || !msg.id) return;
+    if (state.progressThrottleTimers.has(msg.id)) return;
+    const timer = setTimeout(() => {
+      state.progressThrottleTimers.delete(msg.id);
+      updateFileProgressInDom(msg);
+    }, 120);
+    state.progressThrottleTimers.set(msg.id, timer);
   }
 
-  function guestHandleIncomingFileStart(packet) {
+  function handleIncomingFileStart(fromSlot, packet) {
+    const ts = packet.ts || Date.now();
+    const uid = packet.uid || `file-${fromSlot.id}-${packet.seq}-${ts}`;
+    if (state.messageUids.has(uid)) return;
+
     const msg = addMessage({
+      uid,
       direction: 'in',
       kind: 'file',
-      fromId: packet.fromId || 'host',
-      fromName: packet.fromName || 'Peer',
-      toneIndex: typeof packet.toneIndex === 'number' ? packet.toneIndex : 0,
+      fromId: packet.fromId || fromSlot.id,
+      fromName: packet.fromName || fromSlot.name,
+      toneIndex: typeof packet.toneIndex === 'number' ? packet.toneIndex : fromSlot.toneIndex,
       targetId: packet.targetId || 'all',
       name: packet.name || 'received-file',
       mime: packet.mime || 'application/octet-stream',
       size: Number(packet.size) || 0,
       transferred: 0,
       complete: false,
+      failed: false,
       blobUrl: null,
-      timestamp: packet.ts || Date.now(),
+      timestamp: ts,
       bytes: Number(packet.size) || 0,
     });
 
-    state.guestIncomingFiles.set(packet.seq, { msg, chunks: [] });
-  }
-
-  function guestHandleIncomingFileChunk(seq, payload) {
-    const rec = state.guestIncomingFiles.get(seq);
-    if (!rec) return;
-    rec.chunks.push(payload.slice());
-    rec.msg.transferred += payload.byteLength;
-    updateFileProgressInDom(rec.msg);
-  }
-
-  function guestHandleIncomingFileEnd(packet) {
-    const rec = state.guestIncomingFiles.get(packet.seq);
-    if (!rec) return;
-    const blob = new Blob(rec.chunks, {
-      type: rec.msg.mime || 'application/octet-stream',
+    const transferKey = `${fromSlot.id}:${packet.seq}:${ts}`;
+    fromSlot.incomingFiles.set(packet.seq, {
+      msg,
+      transferKey,
+      chunkIndex: 0,
+      bufferBatch: [],
+      flushPromise: Promise.resolve(),
     });
-    const url = URL.createObjectURL(blob);
-    state.blobUrls.push(url);
-    rec.msg.blobUrl = url;
-    rec.msg.transferred = rec.msg.size || rec.msg.transferred;
-    rec.msg.complete = true;
-    rec.chunks = [];
-    state.guestIncomingFiles.delete(packet.seq);
-    renderMessages();
-    showToast(`Received ${rec.msg.name} from ${rec.msg.fromName}`);
+  }
+
+  function handleIncomingFileChunk(fromSlot, seq, payload) {
+    const rec = fromSlot.incomingFiles.get(seq);
+    if (!rec || rec.msg.failed) return;
+
+    // Copy slice out of shared WebRTC receive buffer so batch stays detached cleanly
+    const copy = new Uint8Array(payload.byteLength);
+    copy.set(payload);
+    const idx = rec.chunkIndex++;
+    rec.bufferBatch.push({
+      id: `${rec.transferKey}:${idx}`,
+      transferKey: rec.transferKey,
+      idx,
+      data: copy.buffer,
+    });
+
+    rec.msg.transferred += payload.byteLength;
+    scheduleFileProgressUpdate(rec.msg);
+
+    if (rec.bufferBatch.length >= CHUNK_FLUSH_BATCH) {
+      const batchToWrite = rec.bufferBatch.splice(0, rec.bufferBatch.length);
+      rec.flushPromise = rec.flushPromise.then(() => idbPutBatch('chunks', batchToWrite));
+    }
+  }
+
+  async function handleIncomingFileEnd(fromSlot, packet) {
+    const rec = fromSlot.incomingFiles.get(packet.seq);
+    if (!rec) return;
+    fromSlot.incomingFiles.delete(packet.seq);
+
+    try {
+      // Wait for queued disk flushes + write tail batch
+      await rec.flushPromise;
+      if (rec.bufferBatch.length > 0) {
+        const remaining = rec.bufferBatch.splice(0, rec.bufferBatch.length);
+        await idbPutBatch('chunks', remaining);
+      }
+
+      // Assemble Blob sequentially from IndexedDB chunks, then free chunks immediately
+      const storedChunks = await idbGetAllByIndex('chunks', 'by_transfer', rec.transferKey);
+      storedChunks.sort((a, b) => a.idx - b.idx);
+
+      const parts = new Array(storedChunks.length);
+      for (let i = 0; i < storedChunks.length; i++) {
+        parts[i] = storedChunks[i].data;
+      }
+
+      const blob = new Blob(parts, {
+        type: rec.msg.mime || 'application/octet-stream',
+      });
+      parts.length = 0; // Drop array refs promptly
+
+      await persistFileBlob(rec.msg.uid, blob, {
+        name: rec.msg.name,
+        mime: rec.msg.mime,
+      });
+      await idbDeleteByIndex('chunks', 'by_transfer', rec.transferKey);
+
+      rec.msg.transferred = rec.msg.size || blob.size || rec.msg.transferred;
+      rec.msg.complete = true;
+      rec.msg.failed = false;
+
+      if (rec.msg.mime && rec.msg.mime.startsWith('image/') && blob.size <= MAX_INLINE_PREVIEW_BYTES) {
+        const previewUrl = URL.createObjectURL(blob);
+        state.previewUrls.set(rec.msg.uid, previewUrl);
+        rec.msg.blobUrl = previewUrl;
+      }
+
+      await persistMessageRecord(rec.msg);
+      renderMessages();
+      showToast(`Saved ${rec.msg.name} from ${rec.msg.fromName}`);
+    } catch (_err) {
+      rec.msg.failed = true;
+      await idbDeleteByIndex('chunks', 'by_transfer', rec.transferKey);
+      await persistMessageRecord(rec.msg);
+      renderMessages();
+      showToast(`Failed saving ${rec.msg.name}`);
+    }
+  }
+
+  async function downloadSavedFile(msg) {
+    if (!msg) return;
+    let url = msg.blobUrl || state.previewUrls.get(msg.uid) || '';
+    let tempCreated = false;
+
+    if (!url) {
+      const rec = await idbGet('files', msg.uid);
+      if (!rec || !rec.blob) {
+        showToast('File data not available locally');
+        return;
+      }
+      url = URL.createObjectURL(rec.blob);
+      tempCreated = true;
+    }
+
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = msg.name || 'download';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+
+    // Revoke temporary huge download URLs cleanly so Safari memory doesn't climb
+    if (tempCreated) {
+      setTimeout(() => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch (_err) {
+          // Ignore
+        }
+      }, 60000);
+    }
   }
 
   // ---------------------------------------------------------------------------
   // Roster & Conversation Filtering UI
   // ---------------------------------------------------------------------------
   function getEffectiveRoster() {
-    if (state.role === 'host') return buildHostRosterArray();
-    return state.roster.length > 0
-      ? state.roster
-      : [{ id: state.selfId, name: state.selfName, role: 'Guest', connected: true, toneIndex: 0 }];
+    const map = new Map();
+    state.knownPeers.forEach((kp) => {
+      const activeSlot = state.peers.get(kp.id);
+      const isOnline = !!(activeSlot && activeSlot.connected && activeSlot.dc && activeSlot.dc.readyState === 'open');
+      map.set(kp.id, {
+        id: kp.id,
+        name: (activeSlot && activeSlot.name) || kp.name || 'Peer',
+        toneIndex: typeof kp.toneIndex === 'number' ? kp.toneIndex : 0,
+        connected: isOnline,
+      });
+    });
+    state.peers.forEach((slot) => {
+      const existing = map.get(slot.id);
+      const isOnline = !!(slot.connected && slot.dc && slot.dc.readyState === 'open');
+      map.set(slot.id, {
+        id: slot.id,
+        name: slot.name || (existing && existing.name) || 'Peer',
+        toneIndex: slot.toneIndex,
+        connected: isOnline,
+      });
+    });
+    return Array.from(map.values());
   }
 
   function updateRosterUi() {
-    const roster = getEffectiveRoster();
-    const totalCount = roster.length;
-    el['sidebar-peer-count'].textContent = `${totalCount} device${totalCount === 1 ? '' : 's'} online`;
-    el['mobile-roster-count'].textContent = String(totalCount);
+    const others = getEffectiveRoster();
+    const onlinePeers = others.filter((p) => p.connected).length + 1;
+    el['sidebar-peer-count'].textContent = `${onlinePeers} peer${onlinePeers === 1 ? '' : 's'} online`;
+    el['mobile-roster-count'].textContent = String(onlinePeers);
     syncRoomGateAndBanner();
 
     el['btn-channel-all'].classList.toggle('is-selected', state.activeTarget === 'all');
@@ -1858,15 +2666,11 @@
     const listEl = el['roster-list'];
     listEl.innerHTML = '';
 
-    const others = roster.filter((p) => p.id !== state.selfId);
     if (others.length === 0) {
       const empty = document.createElement('p');
       empty.className = 'meta-line';
       empty.style.padding = '6px';
-      empty.textContent =
-        state.role === 'host'
-          ? 'No guests yet. Tap "+ Add User via QR" above.'
-          : 'Waiting for roster...';
+      empty.textContent = 'Share the Room QR to invite peers.';
       listEl.appendChild(empty);
       return;
     }
@@ -1887,16 +2691,14 @@
       avatarWrap.className = 'roster-avatar-wrap';
 
       const avatar = document.createElement('span');
-      const toneClass = peer.toneIndex >= 0 ? `avatar-tone-${peer.toneIndex % 5}` : 'avatar-room';
-      avatar.className = `avatar-circle ${toneClass}`;
+      avatar.className = `avatar-circle avatar-tone-${Math.abs(peer.toneIndex) % 5}`;
       avatar.textContent = getInitials(peer.name);
-
-      const onlineDot = document.createElement('span');
-      onlineDot.className = 'roster-online-dot';
-      onlineDot.setAttribute('aria-hidden', 'true');
 
       avatarWrap.appendChild(avatar);
       if (peer.connected) {
+        const onlineDot = document.createElement('span');
+        onlineDot.className = 'roster-online-dot';
+        onlineDot.setAttribute('aria-hidden', 'true');
         avatarWrap.appendChild(onlineDot);
       }
 
@@ -1907,7 +2709,7 @@
       nameSpan.textContent = peer.name;
       const subSpan = document.createElement('span');
       subSpan.className = 'roster-sub';
-      subSpan.textContent = `${peer.role} · Direct message`;
+      subSpan.textContent = peer.connected ? 'Online · Direct' : 'Saved · Offline';
 
       info.appendChild(nameSpan);
       info.appendChild(subSpan);
@@ -1918,54 +2720,72 @@
   }
 
   function updateConversationHeader() {
-    const roster = getEffectiveRoster();
     if (state.activeTarget === 'all') {
+      const online = getOnlinePeerCount() + 1;
       el['chat-target-title'].textContent = '# Everyone';
-      el['chat-target-sub'].textContent = `${roster.length} connected · Local Wi-Fi room`;
+      el['chat-target-sub'].textContent = `${state.roomId || 'Mesh'} · ${online} online`;
       el['dm-target-banner'].hidden = true;
-      el['sync-input'].placeholder =
-        state.composeMode === 'json'
-          ? '{"event": "sync", "items": [1, 2, 3]}'
-          : 'Message #Everyone...';
+      el['sync-input'].placeholder = 'Message #Everyone...';
       return;
     }
 
-    const peer = roster.find((p) => p.id === state.activeTarget);
-    const peerName = peer ? peer.name : 'Participant';
+    const peer = getEffectiveRoster().find((p) => p.id === state.activeTarget);
+    const peerName = peer ? peer.name : 'Peer';
     el['chat-target-title'].textContent = `@ ${peerName}`;
-    el['chat-target-sub'].textContent = 'Direct private channel · Local Wi-Fi';
-    el['dm-banner-text'].textContent = `Sending privately to ${peerName}`;
+    el['chat-target-sub'].textContent = peer && peer.connected ? 'Direct P2P · Online' : 'Direct P2P · Offline';
+    el['dm-banner-text'].textContent = `Private message to ${peerName}`;
     el['dm-target-banner'].hidden = false;
-    el['sync-input'].placeholder =
-      state.composeMode === 'json'
-        ? '{"event": "dm", "ok": true}'
-        : `Message ${peerName} privately...`;
+    el['sync-input'].placeholder = `Message ${peerName} privately...`;
   }
 
   // ---------------------------------------------------------------------------
-  // Messaging, JSON & File Sending
+  // Messaging, JSON & Crash-Proof File Sending
   // ---------------------------------------------------------------------------
-  function addMessage(msg) {
+  function insertMessageObject(msg, opts = {}) {
     if (!msg.id) msg.id = state.nextMsgId++;
+    if (!msg.uid) {
+      msg.uid = `${msg.fromId || state.selfId}-${msg.timestamp || Date.now()}-${state.nextLocalSeq++}`;
+    }
+    if (msg.direction !== 'system' && state.messageUids.has(msg.uid)) {
+      return null;
+    }
+    if (msg.direction !== 'system') {
+      state.messageUids.add(msg.uid);
+    }
     state.messages.push(msg);
-    renderMessages();
+
+    if (opts.persist !== false) {
+      persistMessageRecord(msg);
+    }
+    if (!opts.skipRender) {
+      renderMessages();
+    }
     return msg;
   }
 
+  function addMessage(msg) {
+    return insertMessageObject(msg, { skipRender: false, persist: true });
+  }
+
   function appendSystemNotice(text) {
-    addMessage({
-      direction: 'system',
-      kind: 'system',
-      targetId: 'all',
-      body: text,
-      timestamp: Date.now(),
-      bytes: 0,
-    });
+    insertMessageObject(
+      {
+        direction: 'system',
+        kind: 'system',
+        targetId: 'all',
+        body: text,
+        timestamp: Date.now(),
+        bytes: 0,
+      },
+      { skipRender: false, persist: false }
+    );
   }
 
   function updateFileProgressInDom(msg) {
     const pct = msg.size > 0 ? Math.min(100, Math.round((msg.transferred / msg.size) * 100)) : 100;
-    const statusText = msg.complete
+    const statusText = msg.failed
+      ? `${formatBytes(msg.transferred)} / ${formatBytes(msg.size)} · Interrupted`
+      : msg.complete
       ? `${formatBytes(msg.size)} · Ready`
       : `${formatBytes(msg.transferred)} / ${formatBytes(msg.size)} (${pct}%)`;
 
@@ -1976,10 +2796,12 @@
       label.textContent = statusText;
     });
     document.querySelectorAll(`[data-file-state="${msg.id}"]`).forEach((badge) => {
-      badge.textContent = msg.complete
+      badge.textContent = msg.failed
+        ? 'Interrupted'
+        : msg.complete
         ? 'Completed'
         : msg.direction === 'out'
-        ? `Uploading ${pct}%`
+        ? `Sending ${pct}%`
         : `Receiving ${pct}%`;
     });
   }
@@ -2007,12 +2829,11 @@
       listEl.hidden = true;
       el['files-empty-state'].hidden = false;
       const connected = hasAnyOpenConnection();
-      el['files-empty-title'].textContent =
-        allFiles.length > 0 ? 'No transfers in this filter' : 'No file transfers yet';
+      el['files-empty-title'].textContent = allFiles.length > 0 ? 'No files in filter' : 'No files yet';
       el['files-empty-copy'].textContent = connected
-        ? 'Select files to stream directly over local Wi-Fi in 16 KB backpressure-controlled chunks.'
-        : 'Host or join a local Wi-Fi room first, then attach files from the room or right here.';
-      el['btn-files-empty-action'].textContent = connected ? 'Select Files to Send' : 'Go to Home';
+        ? 'Attach files here or inside the room to stream over local Wi-Fi.'
+        : 'Files sent and received stay saved locally across restarts.';
+      el['btn-files-empty-action'].textContent = connected ? 'Select Files' : 'Go to Home';
       return;
     }
 
@@ -2037,17 +2858,16 @@
         nameEl.className = 'transfer-name';
         nameEl.textContent = msg.name;
 
-        const targetLabel =
-          msg.targetId && msg.targetId !== 'all' ? 'Direct message' : '#Everyone';
-        const peerLabel =
-          msg.direction === 'out' ? `Sent to ${targetLabel}` : `From ${msg.fromName || 'Peer'}`;
+        const targetLabel = msg.targetId && msg.targetId !== 'all' ? 'Direct' : '#Everyone';
+        const peerLabel = msg.direction === 'out' ? `To ${targetLabel}` : `From ${msg.fromName || 'Peer'}`;
 
         const metaEl = document.createElement('div');
         metaEl.className = 'transfer-meta tabular-nums';
         metaEl.setAttribute('data-file-status', String(msg.id));
-        const pct =
-          msg.size > 0 ? Math.min(100, Math.round((msg.transferred / msg.size) * 100)) : 100;
-        metaEl.textContent = msg.complete
+        const pct = msg.size > 0 ? Math.min(100, Math.round((msg.transferred / msg.size) * 100)) : 100;
+        metaEl.textContent = msg.failed
+          ? `${formatBytes(msg.transferred)} / ${formatBytes(msg.size)} · Interrupted`
+          : msg.complete
           ? `${formatBytes(msg.size)} · Ready`
           : `${formatBytes(msg.transferred)} / ${formatBytes(msg.size)} (${pct}%)`;
 
@@ -2060,19 +2880,21 @@
         info.appendChild(subMetaEl);
 
         const stateEl = document.createElement('span');
-        stateEl.className = `transfer-state ${msg.complete ? 'is-complete' : 'is-active'}`;
+        stateEl.className = `transfer-state ${msg.failed ? 'is-failed' : msg.complete ? 'is-complete' : 'is-active'}`;
         stateEl.setAttribute('data-file-state', String(msg.id));
-        stateEl.textContent = msg.complete
+        stateEl.textContent = msg.failed
+          ? 'Interrupted'
+          : msg.complete
           ? 'Completed'
           : msg.direction === 'out'
-          ? `Uploading ${pct}%`
+          ? `Sending ${pct}%`
           : `Receiving ${pct}%`;
 
         head.appendChild(info);
         head.appendChild(stateEl);
         card.appendChild(head);
 
-        if (!msg.complete) {
+        if (!msg.complete && !msg.failed) {
           const progWrap = document.createElement('div');
           progWrap.className = 'msg-file-progress';
           const progBar = document.createElement('div');
@@ -2081,13 +2903,14 @@
           progBar.style.width = `${pct}%`;
           progWrap.appendChild(progBar);
           card.appendChild(progWrap);
-        } else if (msg.blobUrl) {
-          if (msg.mime && msg.mime.startsWith('image/')) {
+        } else if (msg.complete) {
+          const previewUrl = msg.blobUrl || state.previewUrls.get(msg.uid);
+          if (previewUrl && msg.mime && msg.mime.startsWith('image/')) {
             const previewWrap = document.createElement('div');
             previewWrap.className = 'transfer-preview-wrap';
             const img = document.createElement('img');
             img.className = 'transfer-preview-img';
-            img.src = msg.blobUrl;
+            img.src = previewUrl;
             img.alt = msg.name;
             previewWrap.appendChild(img);
             card.appendChild(previewWrap);
@@ -2095,12 +2918,12 @@
 
           const footer = document.createElement('div');
           footer.className = 'transfer-footer';
-          const dlLink = document.createElement('a');
-          dlLink.className = 'msg-file-download';
-          dlLink.href = msg.blobUrl;
-          dlLink.download = msg.name;
-          dlLink.textContent = msg.direction === 'in' ? 'Save File' : 'Download Copy';
-          footer.appendChild(dlLink);
+          const dlBtn = document.createElement('button');
+          dlBtn.type = 'button';
+          dlBtn.className = 'msg-file-download';
+          dlBtn.textContent = msg.direction === 'in' ? 'Save File' : 'Download Copy';
+          dlBtn.addEventListener('click', () => downloadSavedFile(msg));
+          footer.appendChild(dlBtn);
           card.appendChild(footer);
         }
 
@@ -2112,12 +2935,9 @@
     return state.messages.filter((msg) => {
       if (state.streamFilter === 'files' && msg.kind !== 'file') return false;
       if (msg.direction === 'system') return state.activeTarget === 'all';
-
       if (state.activeTarget === 'all') {
         return !msg.targetId || msg.targetId === 'all';
       }
-
-      // Direct conversation between selfId and activeTarget
       const isOutToTarget = msg.direction === 'out' && msg.targetId === state.activeTarget;
       const isInFromTarget =
         msg.direction === 'in' &&
@@ -2136,11 +2956,11 @@
     if (visible.length === 0) {
       el['sync-empty-state'].hidden = false;
       el['sync-empty-title'].textContent =
-        state.streamFilter === 'files' ? 'No files shared here yet' : 'Start the conversation';
+        state.streamFilter === 'files' ? 'No files here yet' : 'Room ready';
       el['sync-empty-copy'].textContent =
-        state.role === 'host' && buildHostRosterArray().length === 1
-          ? 'Tap "+ Add User via QR" to invite one or multiple devices into this room.'
-          : 'Send messages, structured JSON payloads, or attach files over local Wi-Fi.';
+        getOnlinePeerCount() === 0
+          ? 'Share your static Room QR. Reconnecting devices sync automatically.'
+          : 'Send text, JSON, or drag and drop files over local Wi-Fi.';
       renderFileTransfers();
       return;
     }
@@ -2163,9 +2983,7 @@
       const avatarTone =
         msg.direction === 'out'
           ? 'avatar-self'
-          : msg.toneIndex >= 0
-          ? `avatar-tone-${msg.toneIndex % 5}`
-          : 'avatar-room';
+          : `avatar-tone-${Math.abs(msg.toneIndex || 0) % 5}`;
       avatar.className = `avatar-circle ${avatarTone}`;
       avatar.textContent = getInitials(msg.direction === 'out' ? state.selfName : msg.fromName);
       row.appendChild(avatar);
@@ -2178,7 +2996,7 @@
 
       const senderLabel = msg.direction === 'out' ? 'You' : msg.fromName || 'Peer';
       const typeLabel = msg.kind === 'json' ? 'JSON' : msg.kind === 'file' ? 'File' : 'Text';
-      const sizeLabel = msg.kind === 'file' ? formatBytes(msg.size) : `${msg.bytes} B`;
+      const sizeLabel = msg.kind === 'file' ? formatBytes(msg.size) : `${msg.bytes || 0} B`;
 
       const metaLeft = document.createElement('span');
       const nameStrong = document.createElement('span');
@@ -2198,7 +3016,7 @@
         copyBtn.addEventListener('click', () => {
           const content =
             msg.kind === 'json' ? JSON.stringify(msg.body, null, 2) : String(msg.body);
-          copyText(content, 'Payload copied');
+          copyText(content, 'Copied');
         });
         meta.appendChild(copyBtn);
       }
@@ -2222,9 +3040,10 @@
         const fileSub = document.createElement('div');
         fileSub.className = 'msg-file-sub';
         fileSub.setAttribute('data-file-status', String(msg.id));
-        const pct =
-          msg.size > 0 ? Math.min(100, Math.round((msg.transferred / msg.size) * 100)) : 100;
-        fileSub.textContent = msg.complete
+        const pct = msg.size > 0 ? Math.min(100, Math.round((msg.transferred / msg.size) * 100)) : 100;
+        fileSub.textContent = msg.failed
+          ? `${formatBytes(msg.transferred)} / ${formatBytes(msg.size)} · Interrupted`
+          : msg.complete
           ? `${formatBytes(msg.size)} · Ready`
           : `${formatBytes(msg.transferred)} / ${formatBytes(msg.size)} (${pct}%)`;
 
@@ -2234,7 +3053,7 @@
         fileTop.appendChild(fileHeader);
         fileBox.appendChild(fileTop);
 
-        if (!msg.complete) {
+        if (!msg.complete && !msg.failed) {
           const progWrap = document.createElement('div');
           progWrap.className = 'msg-file-progress';
           const progBar = document.createElement('div');
@@ -2243,21 +3062,22 @@
           progBar.style.width = `${pct}%`;
           progWrap.appendChild(progBar);
           fileBox.appendChild(progWrap);
-        } else if (msg.blobUrl) {
-          if (msg.mime && msg.mime.startsWith('image/')) {
+        } else if (msg.complete) {
+          const previewUrl = msg.blobUrl || state.previewUrls.get(msg.uid);
+          if (previewUrl && msg.mime && msg.mime.startsWith('image/')) {
             const img = document.createElement('img');
             img.className = 'msg-file-preview';
-            img.src = msg.blobUrl;
+            img.src = previewUrl;
             img.alt = msg.name;
             fileBox.appendChild(img);
           }
 
-          const dlLink = document.createElement('a');
-          dlLink.className = 'msg-file-download';
-          dlLink.href = msg.blobUrl;
-          dlLink.download = msg.name;
-          dlLink.textContent = msg.direction === 'in' ? 'Save File' : 'Download Copy';
-          fileBox.appendChild(dlLink);
+          const dlBtn = document.createElement('button');
+          dlBtn.type = 'button';
+          dlBtn.className = 'msg-file-download';
+          dlBtn.textContent = msg.direction === 'in' ? 'Save File' : 'Download Copy';
+          dlBtn.addEventListener('click', () => downloadSavedFile(msg));
+          fileBox.appendChild(dlBtn);
         }
 
         item.appendChild(fileBox);
@@ -2280,80 +3100,54 @@
     if (state.prefs.autoScroll) {
       el['sync-feed-wrap'].scrollTop = el['sync-feed-wrap'].scrollHeight;
     }
+    syncRoomGateAndBanner();
     renderFileTransfers();
   }
 
   function hasAnyOpenConnection() {
-    if (state.role === 'host') {
-      let anyOpen = false;
-      state.peers.forEach((p) => {
-        if (p.connected && p.dc && p.dc.readyState === 'open') anyOpen = true;
-      });
-      return anyOpen;
-    }
-    return !!(state.guestDc && state.guestDc.readyState === 'open');
-  }
-
-  function setComposeMode(mode) {
-    state.composeMode = mode;
-    el['btn-mode-text'].classList.toggle('is-active', mode === 'text');
-    el['btn-mode-json'].classList.toggle('is-active', mode === 'json');
-    el['btn-insert-sample-json'].hidden = mode !== 'json';
-    el['btn-format-json'].hidden = mode !== 'json';
-    el['sync-input-error'].hidden = true;
-    updateConversationHeader();
+    return getOnlinePeerCount() > 0;
   }
 
   function sendPayload() {
-    if (!hasAnyOpenConnection()) {
-      showToast('No connected participants yet. Add or join a device first.');
+    if (!state.roomId) {
+      showToast('Create or join a room first.');
       return;
     }
 
     const raw = el['sync-input'].value;
     if (!raw.trim()) return;
 
-    let bodyToSend = raw;
-    if (state.composeMode === 'json') {
-      try {
-        bodyToSend = JSON.parse(raw);
-        el['sync-input-error'].hidden = true;
-      } catch (err) {
-        el['sync-input-error'].textContent = `Invalid JSON: ${err.message}`;
-        el['sync-input-error'].hidden = false;
-        return;
-      }
-    }
+    const bodyToSend = raw;
 
     const ts = Date.now();
+    const uid = `${state.selfId}-${ts}-${state.nextLocalSeq++}`;
     const targetId = state.activeTarget;
     const packet = {
-      kind: state.composeMode,
+      uid,
+      kind: 'text',
       fromId: state.selfId,
       fromName: state.selfName,
-      toneIndex: -1,
+      toneIndex: state.selfToneIndex,
       targetId,
       body: bodyToSend,
       ts,
     };
     const serialized = JSON.stringify(packet);
 
-    if (state.role === 'host') {
-      state.peers.forEach((peer) => {
-        if (!peer.connected || !peer.dc || peer.dc.readyState !== 'open') return;
-        if (targetId === 'all' || targetId === peer.id) {
-          peer.dc.send(serialized);
-        }
-      });
-    } else if (state.guestDc && state.guestDc.readyState === 'open') {
-      state.guestDc.send(serialized);
-    }
+    state.peers.forEach((peer) => {
+      if (!peer.connected || !peer.dc || peer.dc.readyState !== 'open') return;
+      if (targetId === 'all' || targetId === peer.id) {
+        safeSendJson(peer.dc, packet);
+      }
+    });
 
     addMessage({
+      uid,
       direction: 'out',
-      kind: state.composeMode,
+      kind: 'text',
       fromId: state.selfId,
       fromName: state.selfName,
+      toneIndex: state.selfToneIndex,
       targetId,
       body: bodyToSend,
       timestamp: ts,
@@ -2366,7 +3160,7 @@
 
   function enqueueFilesToSend(fileList) {
     if (!hasAnyOpenConnection()) {
-      showToast('Connect at least one participant before sending files.');
+      showToast('Wait for at least one peer to come online before sending files.');
       return;
     }
     const files = Array.from(fileList || []);
@@ -2398,101 +3192,133 @@
   async function sendSingleFile(file) {
     const targetId = state.activeTarget;
     const ts = Date.now();
+    const uid = `${state.selfId}-file-${ts}-${state.nextLocalSeq++}`;
     const mime = file.type || 'application/octet-stream';
-    const localUrl = URL.createObjectURL(file);
-    state.blobUrls.push(localUrl);
+
+    let previewUrl = null;
+    if (mime.startsWith('image/') && file.size <= MAX_INLINE_PREVIEW_BYTES) {
+      previewUrl = URL.createObjectURL(file);
+      state.previewUrls.set(uid, previewUrl);
+    }
 
     const msg = addMessage({
+      uid,
       direction: 'out',
       kind: 'file',
       fromId: state.selfId,
       fromName: state.selfName,
+      toneIndex: state.selfToneIndex,
       targetId,
       name: file.name || 'file',
       mime,
       size: file.size,
       transferred: 0,
       complete: false,
-      blobUrl: localUrl,
+      failed: false,
+      blobUrl: previewUrl,
       timestamp: ts,
       bytes: file.size,
     });
 
-    // Determine target DataChannels + per-channel sequence numbers
+    // Store sent copy locally in IndexedDB right away
+    await persistFileBlob(uid, file, { name: msg.name, mime });
+
     const targets = [];
-    if (state.role === 'host') {
-      state.peers.forEach((peer) => {
-        if (!peer.connected || !peer.dc || peer.dc.readyState !== 'open') return;
-        if (targetId === 'all' || targetId === peer.id) {
-          targets.push({ dc: peer.dc, seq: peer.nextOutSeq++ });
-        }
-      });
-    } else if (state.guestDc && state.guestDc.readyState === 'open') {
-      targets.push({ dc: state.guestDc, seq: state.guestNextOutSeq++ });
+    state.peers.forEach((peer) => {
+      if (!peer.connected || !peer.dc || peer.dc.readyState !== 'open') return;
+      if (targetId === 'all' || targetId === peer.id) {
+        targets.push({ peer, dc: peer.dc, seq: peer.nextOutSeq++ });
+      }
+    });
+
+    if (targets.length === 0) {
+      msg.failed = true;
+      await persistMessageRecord(msg);
+      renderMessages();
+      return;
     }
 
-    if (targets.length === 0) return;
-
-    targets.forEach((t) => {
-      t.dc.send(
-        JSON.stringify({
+    try {
+      targets.forEach((t) => {
+        safeSendJson(t.dc, {
+          uid,
           kind: 'file-start',
           seq: t.seq,
           fromId: state.selfId,
           fromName: state.selfName,
+          toneIndex: state.selfToneIndex,
           targetId,
           name: msg.name,
           mime,
           size: file.size,
           ts,
-        })
-      );
-    });
+        });
+      });
 
-    let offset = 0;
-    while (offset < file.size) {
-      // Backpressure across all target channels
-      for (let i = 0; i < targets.length; i++) {
-        if (targets[i].dc.readyState === 'open' && targets[i].dc.bufferedAmount > FILE_BUFFER_HIGH_WATER) {
-          await waitForBufferLow(targets[i].dc);
+      let offset = 0;
+      let chunkCounter = 0;
+      while (offset < file.size) {
+        const end = Math.min(offset + FILE_CHUNK_SIZE, file.size);
+        const chunkBuffer = await file.slice(offset, end).arrayBuffer();
+        const chunkBytes = new Uint8Array(chunkBuffer);
+
+        let sentAny = false;
+        for (let i = 0; i < targets.length; i++) {
+          const t = targets[i];
+          if (!t.dc || t.dc.readyState !== 'open') continue;
+          const packetBuffer = new ArrayBuffer(4 + chunkBytes.byteLength);
+          new DataView(packetBuffer).setUint32(0, t.seq, false);
+          new Uint8Array(packetBuffer, 4).set(chunkBytes);
+          try {
+            await safeSendBinary(t.dc, packetBuffer);
+            sentAny = true;
+          } catch (_err) {
+            // Skip closed target while continuing others
+          }
+        }
+
+        if (!sentAny) {
+          throw new Error('All target channels closed during transfer');
+        }
+
+        offset = end;
+        msg.transferred = offset;
+        scheduleFileProgressUpdate(msg);
+
+        chunkCounter++;
+        if (chunkCounter % 16 === 0) {
+          // Yield to UI & WebKit event loop on large files
+          await new Promise((r) => setTimeout(r, 0));
         }
       }
 
-      const end = Math.min(offset + FILE_CHUNK_SIZE, file.size);
-      const chunkBuffer = await file.slice(offset, end).arrayBuffer();
-      const chunkBytes = new Uint8Array(chunkBuffer);
-
-      targets.forEach((t) => {
-        if (t.dc.readyState !== 'open') return;
-        const packetBuffer = new ArrayBuffer(4 + chunkBytes.byteLength);
-        new DataView(packetBuffer).setUint32(0, t.seq, false);
-        new Uint8Array(packetBuffer, 4).set(chunkBytes);
-        t.dc.send(packetBuffer);
-      });
-
-      offset = end;
-      msg.transferred = offset;
-      updateFileProgressInDom(msg);
-    }
-
-    targets.forEach((t) => {
-      if (t.dc.readyState === 'open') {
-        t.dc.send(
-          JSON.stringify({
+      // Wait for SCTP buffers to drain before signaling completion
+      for (let i = 0; i < targets.length; i++) {
+        if (targets[i].dc && targets[i].dc.readyState === 'open') {
+          await waitForBufferLow(targets[i].dc, 0);
+          safeSendJson(targets[i].dc, {
             kind: 'file-end',
-            seq: t.seq,
+            seq: targets[i].seq,
             ts: Date.now(),
-          })
-        );
+          });
+        }
       }
-    });
 
-    msg.complete = true;
-    renderMessages();
+      msg.complete = true;
+      msg.failed = false;
+      await persistMessageRecord(msg);
+      renderMessages();
+      showToast(`Sent ${msg.name}`);
+    } catch (_err) {
+      msg.failed = true;
+      await persistMessageRecord(msg);
+      renderMessages();
+      showToast(`Transfer interrupted: ${msg.name}`);
+    }
   }
 
   // ---------------------------------------------------------------------------
-  // Clipboard Helper & Session Reset
+  // Clipboard & Preview URL Cleanup
   // ---------------------------------------------------------------------------
   async function copyText(text, successMsg) {
     if (!text) return;
@@ -2503,7 +3329,7 @@
         return;
       }
     } catch (_err) {
-      // Fallback below
+      // Fallback
     }
     const ta = document.createElement('textarea');
     ta.value = text;
@@ -2516,82 +3342,115 @@
     showToast(successMsg);
   }
 
-  function revokeSessionBlobUrls() {
-    state.blobUrls.forEach((url) => {
+  function revokePreviewUrls() {
+    state.previewUrls.forEach((url) => {
       try {
         URL.revokeObjectURL(url);
       } catch (_err) {
         // Ignore
       }
     });
-    state.blobUrls = [];
-  }
-
-  function resetSession(options = {}) {
-    stopCameraScanner();
-    closeMobileRoster();
-    discardPendingInvite();
-    el['invite-modal'].hidden = true;
-
-    state.peers.forEach((peer) => {
-      if (peer.dc) {
-        try {
-          peer.dc.close();
-        } catch (_err) {
-          // Ignore
-        }
-      }
-      if (peer.pc) {
-        try {
-          peer.pc.close();
-        } catch (_err) {
-          // Ignore
-        }
-      }
-    });
-    state.peers.clear();
-
-    if (state.guestDc) {
-      try {
-        state.guestDc.close();
-      } catch (_err) {
-        // Ignore
-      }
-      state.guestDc = null;
-    }
-    if (state.guestPc) {
-      try {
-        state.guestPc.close();
-      } catch (_err) {
-        // Ignore
-      }
-      state.guestPc = null;
-    }
-
-    state.roster = [];
-    state.activeTarget = 'all';
-    state.streamFilter = 'all';
-    state.nextPeerNum = 1;
-    state.messages = [];
-    state.outgoingFileQueue = [];
-    state.isSendingFile = false;
-    state.guestIncomingFiles.clear();
-    revokeSessionBlobUrls();
-
-    if (!options.keepScreen) {
-      state.role = null;
-      syncSelfIdentityUi();
-      syncRoomGateAndBanner();
-      releaseWakeLock();
-      setStatus(STATUS.IDLE, 'neutral');
-      showScreen('home');
-      renderMessages();
-    }
+    state.previewUrls.clear();
   }
 
   // ---------------------------------------------------------------------------
-  // PWA Install Prompt & Service Worker Registration
+  // PWA Load Offline Button & Service Worker Integration
   // ---------------------------------------------------------------------------
+  async function countCachedAppAssets() {
+    if (typeof caches === 'undefined') return 0;
+    try {
+      const keys = await caches.keys();
+      let maxCount = 0;
+      for (let i = 0; i < keys.length; i++) {
+        const cache = await caches.open(keys[i]);
+        const reqs = await cache.keys();
+        if (reqs.length > maxCount) maxCount = reqs.length;
+      }
+      state.offlineCachedCount = maxCount;
+      updateNetworkIndicator();
+      return maxCount;
+    } catch (_err) {
+      return 0;
+    }
+  }
+
+  async function warmOfflinePwaCache() {
+    if (el['btn-offline-pwa-label']) {
+      el['btn-offline-pwa-label'].textContent = 'Caching...';
+    }
+
+    let cachedTotal = 0;
+    try {
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+        const worker = reg.active || reg.waiting || reg.installing;
+        if (worker) {
+          await new Promise((resolve) => {
+            const channel = new MessageChannel();
+            const timer = setTimeout(resolve, 2500);
+            channel.port1.onmessage = (evt) => {
+              clearTimeout(timer);
+              if (evt.data && typeof evt.data.cachedCount === 'number') {
+                cachedTotal = evt.data.cachedCount;
+              }
+              resolve();
+            };
+            worker.postMessage({ type: 'WARM_CACHE' }, [channel.port2]);
+          });
+        }
+      }
+
+      if (cachedTotal === 0 && typeof caches !== 'undefined') {
+        const cache = await caches.open('lanbridge-cache-v10');
+        await Promise.all(
+          PRECACHE_URLS.map(async (url) => {
+            try {
+              const resp = await fetch(new Request(url, { cache: 'reload' }));
+              if (resp && resp.ok) {
+                await cache.put(url, resp);
+                cachedTotal++;
+              }
+            } catch (_err) {
+              // Ignore
+            }
+          })
+        );
+      }
+
+      await countCachedAppAssets();
+      const displayCount = Math.max(cachedTotal, state.offlineCachedCount);
+      state.offlineCachedCount = displayCount;
+      updateNetworkIndicator();
+      syncSettingsUi();
+
+      if (el['btn-offline-pwa-label']) {
+        el['btn-offline-pwa-label'].textContent = `Offline Ready (${displayCount}/${PRECACHE_URLS.length})`;
+      }
+
+      // Also offer PWA Home Screen install if browser supports it or show iOS steps
+      if (state.deferredInstallPrompt) {
+        await state.deferredInstallPrompt.prompt();
+        const choice = await state.deferredInstallPrompt.userChoice;
+        if (choice && choice.outcome === 'accepted') {
+          el['btn-install-app'].hidden = true;
+        }
+        state.deferredInstallPrompt = null;
+      } else {
+        const isStandalone =
+          window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+        const isIOS = /iphone|ipad|ipod/i.test(window.navigator.userAgent);
+        if (isIOS && !isStandalone) {
+          el['ios-install-modal'].hidden = false;
+        } else {
+          showToast(`Cached ${displayCount}/${PRECACHE_URLS.length} assets for offline PWA launch`);
+        }
+      }
+    } catch (_err) {
+      if (el['btn-offline-pwa-label']) el['btn-offline-pwa-label'].textContent = 'Load Offline PWA';
+      showToast('Could not verify offline cache in this browser mode');
+    }
+  }
+
   function setupPwaInstall() {
     const isStandalone =
       window.matchMedia('(display-mode: standalone)').matches ||
@@ -2601,16 +3460,9 @@
     if (isStandalone) {
       el['btn-install-app'].hidden = true;
       if (el['btn-settings-install']) el['btn-settings-install'].hidden = true;
-      return;
-    }
-
-    if (isIOS) {
+    } else if (isIOS) {
       el['btn-install-app'].hidden = false;
-      el['btn-install-app'].textContent = 'Install on iOS';
-      if (el['btn-settings-install']) {
-        el['btn-settings-install'].hidden = false;
-        el['btn-settings-install'].textContent = 'Install on iOS';
-      }
+      el['btn-install-app'].textContent = 'Install iOS';
     }
 
     window.addEventListener('beforeinstallprompt', (event) => {
@@ -2618,17 +3470,14 @@
       state.deferredInstallPrompt = event;
       el['btn-install-app'].hidden = false;
       el['btn-install-app'].textContent = 'Install App';
-      if (el['btn-settings-install']) {
-        el['btn-settings-install'].hidden = false;
-        el['btn-settings-install'].textContent = 'Install App';
-      }
+      syncSettingsUi();
     });
 
     window.addEventListener('appinstalled', () => {
       state.deferredInstallPrompt = null;
       el['btn-install-app'].hidden = true;
       if (el['btn-settings-install']) el['btn-settings-install'].hidden = true;
-      showToast('App installed for offline launch');
+      showToast('Installed for offline launch');
     });
 
     const triggerInstall = async () => {
@@ -2644,6 +3493,8 @@
       }
       if (isIOS) {
         el['ios-install-modal'].hidden = false;
+      } else {
+        warmOfflinePwaCache();
       }
     };
 
@@ -2651,21 +3502,25 @@
     if (el['btn-settings-install']) {
       el['btn-settings-install'].addEventListener('click', triggerInstall);
     }
+    if (el['btn-offline-pwa']) {
+      el['btn-offline-pwa'].addEventListener('click', warmOfflinePwaCache);
+    }
+    if (el['btn-settings-offline']) {
+      el['btn-settings-offline'].addEventListener('click', warmOfflinePwaCache);
+    }
   }
 
   function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
-    let refreshing = false;
+    // IMPORTANT: Never auto-reload active rooms or file transfers on SW update
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!refreshing && state.screen === 'home' && state.role === null) {
-        refreshing = true;
-        window.location.reload();
-      }
+      countCachedAppAssets();
     });
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
-        // Non-fatal in private browsing
-      });
+      navigator.serviceWorker
+        .register('/sw.js', { scope: '/' })
+        .then(() => countCachedAppAssets())
+        .catch(() => {});
     });
   }
 
@@ -2681,7 +3536,7 @@
       }
       syncSelfIdentityUi();
       try {
-        localStorage.setItem(NAME_STORAGE_KEY, rawVal);
+        localStorage.setItem(STORAGE_KEYS.NAME, rawVal);
       } catch (_err) {
         // Ignore
       }
@@ -2692,7 +3547,6 @@
       el['settings-display-name'].addEventListener('input', (e) => handleNameChange(e.target.value));
     }
 
-    // Primary Navigation (Desktop Top Nav & Mobile Bottom Tabs)
     document.querySelectorAll('[data-nav]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const target = btn.getAttribute('data-nav');
@@ -2707,9 +3561,9 @@
       });
     }
 
-    el['btn-start-host'].addEventListener('click', startHostRoom);
+    el['btn-start-host'].addEventListener('click', createNewRoom);
     el['btn-start-join'].addEventListener('click', startJoinFlow);
-    if (el['btn-room-host']) el['btn-room-host'].addEventListener('click', startHostRoom);
+    if (el['btn-room-host']) el['btn-room-host'].addEventListener('click', createNewRoom);
     if (el['btn-room-join']) el['btn-room-join'].addEventListener('click', startJoinFlow);
     if (el['btn-home-return-room']) {
       el['btn-home-return-room'].addEventListener('click', () => showScreen('sync'));
@@ -2717,10 +3571,14 @@
     if (el['btn-home-add-user']) {
       el['btn-home-add-user'].addEventListener('click', () => {
         showScreen('sync');
-        openInviteModalForNewGuest();
+        openRoomInviteModal('room');
       });
     }
-    el['btn-join-back'].addEventListener('click', () => resetSession());
+    el['btn-join-back'].addEventListener('click', () => {
+      stopCameraScanner();
+      showScreen(state.roomId ? 'sync' : 'home');
+      refreshConnectionStatus();
+    });
 
     // Mobile roster drawer
     el['btn-toggle-roster'].addEventListener('click', openMobileRoster);
@@ -2755,7 +3613,7 @@
       renderMessages();
     });
 
-    // Dedicated File Transfers view filters & actions
+    // Dedicated File Transfers view filters
     const setFilesFilter = (filter) => {
       state.filesFilter = filter;
       el['btn-files-filter-all'].classList.toggle('is-active', filter === 'all');
@@ -2763,20 +3621,14 @@
       el['btn-files-filter-out'].classList.toggle('is-active', filter === 'out');
       renderFileTransfers();
     };
-    if (el['btn-files-filter-all']) {
-      el['btn-files-filter-all'].addEventListener('click', () => setFilesFilter('all'));
-    }
-    if (el['btn-files-filter-in']) {
-      el['btn-files-filter-in'].addEventListener('click', () => setFilesFilter('in'));
-    }
-    if (el['btn-files-filter-out']) {
-      el['btn-files-filter-out'].addEventListener('click', () => setFilesFilter('out'));
-    }
+    if (el['btn-files-filter-all']) el['btn-files-filter-all'].addEventListener('click', () => setFilesFilter('all'));
+    if (el['btn-files-filter-in']) el['btn-files-filter-in'].addEventListener('click', () => setFilesFilter('in'));
+    if (el['btn-files-filter-out']) el['btn-files-filter-out'].addEventListener('click', () => setFilesFilter('out'));
     if (el['btn-files-send']) {
       el['btn-files-send'].addEventListener('click', () => {
         if (!hasAnyOpenConnection()) {
-          showToast('Connect to a room first to send files.');
-          showScreen('home');
+          showToast('Connect at least one peer first.');
+          showScreen(state.roomId ? 'sync' : 'home');
           return;
         }
         el['sync-file-input'].click();
@@ -2784,39 +3636,41 @@
     }
     if (el['btn-files-empty-action']) {
       el['btn-files-empty-action'].addEventListener('click', () => {
-        if (hasAnyOpenConnection()) {
-          el['sync-file-input'].click();
-        } else {
-          showScreen('home');
-        }
+        if (hasAnyOpenConnection()) el['sync-file-input'].click();
+        else showScreen('home');
       });
     }
 
-    // Host Invite Modal (+ Add User anytime)
+    // Room Invite Modal (Equal Peers — everyone can open Room QR or Direct QR)
     el['btn-open-add-user'].addEventListener('click', () => {
       closeMobileRoster();
-      openInviteModalForNewGuest();
+      openRoomInviteModal('room');
     });
-    el['btn-header-add-user'].addEventListener('click', openInviteModalForNewGuest);
+    el['btn-header-add-user'].addEventListener('click', () => openRoomInviteModal('room'));
     el['btn-close-invite'].addEventListener('click', closeInviteModal);
     el['invite-modal'].addEventListener('click', (e) => {
       if (e.target === el['invite-modal']) closeInviteModal();
     });
 
+    el['btn-invite-mode-room'].addEventListener('click', () => setInviteMode('room'));
+    el['btn-invite-mode-direct'].addEventListener('click', () => setInviteMode('direct'));
+    el['btn-copy-room-code'].addEventListener('click', () =>
+      copyText(el['room-code-text'].value, 'Room code copied')
+    );
+    el['btn-save-room-qr'].addEventListener('click', () => {
+      downloadCanvasAsPng(el['room-qr-canvas'], `lanbridge-${state.roomId || 'room'}.png`);
+    });
+
     el['btn-copy-offer'].addEventListener('click', () =>
-      copyText(el['host-offer-text'].value, 'Offer code copied')
+      copyText(el['host-offer-text'].value, 'Offer copied')
     );
     el['btn-host-open-scanner'].addEventListener('click', openHostAnswerScanner);
     el['btn-host-close-scanner'].addEventListener('click', closeHostAnswerScanner);
     el['btn-host-save-qr'].addEventListener('click', () => {
       downloadCanvasAsPng(el['host-qr-canvas'], 'lanbridge-offer-qr.png');
     });
-    el['btn-host-upload-qr'].addEventListener('click', () => {
-      el['host-qr-file-input'].click();
-    });
-    el['btn-host-scan-upload-qr'].addEventListener('click', () => {
-      el['host-qr-file-input'].click();
-    });
+    el['btn-host-upload-qr'].addEventListener('click', () => el['host-qr-file-input'].click());
+    el['btn-host-scan-upload-qr'].addEventListener('click', () => el['host-qr-file-input'].click());
     el['host-qr-file-input'].addEventListener('change', async (e) => {
       const file = e.target.files && e.target.files[0];
       e.target.value = '';
@@ -2824,19 +3678,17 @@
       try {
         stopCameraScanner();
         const qrText = await decodeQrFromImageFile(file);
-        await applyHostAnswerCode(qrText);
+        await applyDirectAnswerCode(qrText);
       } catch (err) {
         showToast(err.message);
       }
     });
     el['btn-host-apply-paste'].addEventListener('click', () => {
-      applyHostAnswerCode(el['host-answer-paste'].value);
+      applyDirectAnswerCode(el['host-answer-paste'].value);
     });
 
-    // Guest Join QR upload / save / paste
-    el['btn-join-upload-qr'].addEventListener('click', () => {
-      el['join-qr-file-input'].click();
-    });
+    // Join QR upload / save / paste
+    el['btn-join-upload-qr'].addEventListener('click', () => el['join-qr-file-input'].click());
     el['join-qr-file-input'].addEventListener('change', async (e) => {
       const file = e.target.files && e.target.files[0];
       e.target.value = '';
@@ -2844,56 +3696,27 @@
       try {
         stopCameraScanner();
         const qrText = await decodeQrFromImageFile(file);
-        await handleJoinOfferCode(qrText);
+        await handleScannedOrPastedJoinInput(qrText);
       } catch (err) {
         showToast(err.message);
       }
     });
     el['btn-join-apply-paste'].addEventListener('click', () => {
       stopCameraScanner();
-      handleJoinOfferCode(el['join-offer-paste'].value);
+      handleScannedOrPastedJoinInput(el['join-offer-paste'].value);
     });
     el['btn-copy-answer'].addEventListener('click', () =>
-      copyText(el['join-answer-text'].value, 'Answer code copied')
+      copyText(el['join-answer-text'].value, 'Answer copied')
     );
     el['btn-join-save-qr'].addEventListener('click', () => {
       downloadCanvasAsPng(el['join-qr-canvas'], 'lanbridge-answer-qr.png');
     });
 
     // Composer & File Transfer
-    el['btn-mode-text'].addEventListener('click', () => setComposeMode('text'));
-    el['btn-mode-json'].addEventListener('click', () => setComposeMode('json'));
-    el['btn-insert-sample-json'].addEventListener('click', () => {
-      el['sync-input'].value = JSON.stringify(
-        {
-          type: 'device-sync',
-          timestamp: new Date().toISOString(),
-          payload: { items: ['note-1', 'note-2'], verified: true },
-        },
-        null,
-        2
-      );
-      el['sync-input-error'].hidden = true;
-    });
-    el['btn-format-json'].addEventListener('click', () => {
-      try {
-        const parsed = JSON.parse(el['sync-input'].value);
-        el['sync-input'].value = JSON.stringify(parsed, null, 2);
-        el['sync-input-error'].hidden = true;
-      } catch (err) {
-        el['sync-input-error'].textContent = `Invalid JSON: ${err.message}`;
-        el['sync-input-error'].hidden = false;
-      }
-    });
-
-    el['btn-send-file'].addEventListener('click', () => {
-      el['sync-file-input'].click();
-    });
+    el['btn-send-file'].addEventListener('click', () => el['sync-file-input'].click());
     el['sync-file-input'].addEventListener('change', (e) => {
       const files = e.target.files;
-      if (files && files.length > 0) {
-        enqueueFilesToSend(files);
-      }
+      if (files && files.length > 0) enqueueFilesToSend(files);
       e.target.value = '';
     });
 
@@ -2922,28 +3745,22 @@
       }
     });
 
-    const clearChatMessages = () => {
+    const clearChatMessages = async () => {
+      const rId = state.roomId;
       state.messages = [];
-      revokeSessionBlobUrls();
+      state.messageUids.clear();
+      revokePreviewUrls();
+      if (rId) await clearRoomStorage(rId);
       renderMessages();
-      showToast('Room messages cleared');
+      showToast('Saved room messages cleared');
     };
 
     el['btn-clear-messages'].addEventListener('click', clearChatMessages);
-    el['btn-disconnect'].addEventListener('click', () => resetSession());
+    el['btn-disconnect'].addEventListener('click', leaveAndForgetRoom);
 
-    // Settings controls
-    if (el['btn-settings-clear']) {
-      el['btn-settings-clear'].addEventListener('click', clearChatMessages);
-    }
-    if (el['btn-settings-leave']) {
-      el['btn-settings-leave'].addEventListener('click', () => resetSession());
-    }
-    if (el['btn-settings-guide']) {
-      el['btn-settings-guide'].addEventListener('click', () => {
-        el['guide-modal'].hidden = false;
-      });
-    }
+    if (el['btn-settings-clear']) el['btn-settings-clear'].addEventListener('click', clearChatMessages);
+    if (el['btn-settings-leave']) el['btn-settings-leave'].addEventListener('click', leaveAndForgetRoom);
+
     if (el['toggle-auto-scroll']) {
       el['toggle-auto-scroll'].addEventListener('change', (e) => {
         state.prefs.autoScroll = !!e.target.checked;
@@ -2958,17 +3775,6 @@
       });
     }
 
-    // Guide & Install Modals
-    el['btn-open-guide'].addEventListener('click', () => {
-      el['guide-modal'].hidden = false;
-    });
-    el['btn-close-guide'].addEventListener('click', () => {
-      el['guide-modal'].hidden = true;
-    });
-    el['guide-modal'].addEventListener('click', (e) => {
-      if (e.target === el['guide-modal']) el['guide-modal'].hidden = true;
-    });
-
     el['btn-close-ios-install'].addEventListener('click', () => {
       el['ios-install-modal'].hidden = true;
     });
@@ -2976,12 +3782,16 @@
       if (e.target === el['ios-install-modal']) el['ios-install-modal'].hidden = true;
     });
 
-    window.addEventListener('online', updateNetworkIndicator);
+    window.addEventListener('online', () => {
+      updateNetworkIndicator();
+      if (state.roomId) pollSignalOnce();
+    });
     window.addEventListener('offline', updateNetworkIndicator);
   }
 
-  function init() {
+  async function init() {
     cacheDom();
+    ensurePersistentPeerIdentity();
     initDisplayName();
     initPreferences();
     bindEvents();
@@ -2991,6 +3801,8 @@
     setStatus(STATUS.IDLE, 'neutral');
     showScreen('home');
     registerServiceWorker();
+    countCachedAppAssets();
+    await restoreSavedRoomOnBoot();
   }
 
   if (document.readyState === 'loading') {
