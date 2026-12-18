@@ -22,6 +22,7 @@
   const DATA_CHANNEL_NAME = 'local-sync';
   const PAYLOAD_PREFIX = 'LB1:';
   const NAME_STORAGE_KEY = 'lanbridge_display_name';
+  const PREFS_STORAGE_KEY = 'lanbridge_prefs';
   const ICE_GATHER_TIMEOUT_MS = 4500;
   const FILE_CHUNK_SIZE = 16384; // 16 KB chunks stay safely within iOS Safari SCTP limits
   const FILE_BUFFER_HIGH_WATER = 262144; // 256 KB
@@ -41,7 +42,7 @@
   // ---------------------------------------------------------------------------
   const state = {
     role: null, // 'host' | 'join' | null
-    screen: 'home', // 'home' | 'join' | 'sync'
+    screen: 'home', // 'home' | 'join' | 'sync' | 'files' | 'settings'
     selfId: 'self',
     selfName: '',
     statusText: STATUS.IDLE,
@@ -67,6 +68,7 @@
     // Chat & file workspace state
     activeTarget: 'all', // 'all' | peerId
     streamFilter: 'all', // 'all' | 'files'
+    filesFilter: 'all', // 'all' | 'in' | 'out'
     composeMode: 'text', // 'text' | 'json'
     messages: [],
     nextMsgId: 1,
@@ -74,6 +76,10 @@
     isSendingFile: false,
     blobUrls: [],
     deferredInstallPrompt: null,
+    prefs: {
+      autoScroll: true,
+      compactBubbles: false,
+    },
   };
 
   // ---------------------------------------------------------------------------
@@ -83,6 +89,7 @@
 
   function cacheDom() {
     const ids = [
+      'brand-home-link',
       'app-status-dot',
       'app-status-text',
       'app-offline-badge',
@@ -96,11 +103,22 @@
       'view-home',
       'view-join',
       'view-sync',
+      'view-files',
+      'view-settings',
+      'home-status-dot',
+      'home-status-label',
+      'home-status-detail',
+      'home-active-session-bar',
+      'home-active-session-meta',
+      'btn-home-return-room',
+      'btn-home-add-user',
       'input-display-name',
       'home-avatar-preview',
       'btn-start-host',
       'btn-start-join',
       'btn-join-back',
+      'join-stepper-1',
+      'join-stepper-2',
       'join-step-scan',
       'join-step-qr',
       'join-scan-video',
@@ -114,6 +132,10 @@
       'join-answer-text',
       'btn-copy-answer',
       'btn-join-save-qr',
+      'room-idle-gate',
+      'workspace-shell',
+      'btn-room-host',
+      'btn-room-join',
       'roster-backdrop',
       'workspace-sidebar',
       'btn-close-roster',
@@ -152,8 +174,37 @@
       'sync-input',
       'sync-input-error',
       'btn-send-payload',
+      'btn-files-send',
+      'files-stat-total',
+      'files-stat-completed',
+      'files-stat-bytes',
+      'btn-files-filter-all',
+      'btn-files-filter-in',
+      'btn-files-filter-out',
+      'files-empty-state',
+      'files-empty-title',
+      'files-empty-copy',
+      'btn-files-empty-action',
+      'files-list',
+      'settings-avatar-preview',
+      'settings-display-name',
+      'settings-role-summary',
+      'settings-connection-summary',
+      'settings-sw-status',
+      'settings-network-status',
+      'settings-wakelock-status',
+      'settings-session-section',
+      'btn-settings-install',
+      'btn-settings-guide',
+      'toggle-auto-scroll',
+      'toggle-compact-bubbles',
+      'btn-settings-clear',
+      'btn-settings-leave',
       'invite-modal',
       'invite-slot-subtitle',
+      'invite-stepper-1',
+      'invite-stepper-2',
+      'invite-stepper-3',
       'btn-close-invite',
       'invite-step-prep',
       'invite-step-qr',
@@ -211,7 +262,36 @@
     }
     state.selfName = saved.trim() || defaultDeviceName();
     el['input-display-name'].value = state.selfName;
+    if (el['settings-display-name']) {
+      el['settings-display-name'].value = state.selfName;
+    }
     syncSelfIdentityUi();
+  }
+
+  function initPreferences() {
+    try {
+      const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed.autoScroll === 'boolean') state.prefs.autoScroll = parsed.autoScroll;
+        if (typeof parsed.compactBubbles === 'boolean') state.prefs.compactBubbles = parsed.compactBubbles;
+      }
+    } catch (_err) {
+      // Ignore storage errors
+    }
+    if (el['toggle-auto-scroll']) el['toggle-auto-scroll'].checked = state.prefs.autoScroll;
+    if (el['toggle-compact-bubbles']) el['toggle-compact-bubbles'].checked = state.prefs.compactBubbles;
+    if (el['sync-messages']) {
+      el['sync-messages'].classList.toggle('is-compact', state.prefs.compactBubbles);
+    }
+  }
+
+  function savePreferences() {
+    try {
+      localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(state.prefs));
+    } catch (_err) {
+      // Ignore
+    }
   }
 
   function syncSelfIdentityUi() {
@@ -221,6 +301,18 @@
     el['sidebar-self-name'].textContent = state.selfName;
     el['sidebar-self-role'].textContent =
       state.role === 'host' ? 'Host · Room hub' : state.role === 'join' ? 'Guest · Connected' : 'Local device';
+    if (el['settings-avatar-preview']) el['settings-avatar-preview'].textContent = initials;
+    if (el['settings-role-summary']) {
+      el['settings-role-summary'].textContent =
+        state.role === 'host'
+          ? 'Host (Room Hub)'
+          : state.role === 'join'
+          ? 'Guest (Connected)'
+          : 'Not connected';
+    }
+    if (el['settings-session-section']) {
+      el['settings-session-section'].hidden = state.role === null;
+    }
   }
 
   function formatTime(ts) {
@@ -253,14 +345,103 @@
     return 'FILE';
   }
 
+  function createFileIconEl(name, mime) {
+    const wrap = document.createElement('span');
+    wrap.className = 'file-type-icon';
+    wrap.setAttribute('aria-hidden', 'true');
+
+    const ext = ((name || '').split('.').pop() || '').toLowerCase();
+    let pathMarkup =
+      '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>';
+
+    if (mime && mime.startsWith('image/')) {
+      pathMarkup =
+        '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>';
+    } else if (mime && mime.startsWith('video/')) {
+      pathMarkup =
+        '<rect x="2" y="5" width="15" height="14" rx="2"/><path d="M22 7l-5 5 5 5V7z"/>';
+    } else if (mime && mime.startsWith('audio/')) {
+      pathMarkup =
+        '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>';
+    } else if (ext === 'json' || ext === 'js' || ext === 'ts' || ext === 'html' || ext === 'css') {
+      pathMarkup =
+        '<path d="M16 18l6-6-6-6"/><path d="M8 6l-6 6 6 6"/>';
+    } else if (ext === 'zip' || ext === 'tar' || ext === 'gz' || ext === 'rar') {
+      pathMarkup =
+        '<path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/>';
+    }
+
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.8');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.innerHTML = pathMarkup;
+
+    const extSpan = document.createElement('span');
+    extSpan.className = 'file-type-ext';
+    extSpan.textContent = getFileBadge(name, mime).slice(0, 4);
+
+    wrap.appendChild(svg);
+    wrap.appendChild(extSpan);
+    return wrap;
+  }
+
   // ---------------------------------------------------------------------------
   // UI Navigation, Status & Mobile Roster Drawer
   // ---------------------------------------------------------------------------
+  function syncNavButtons(activeScreen) {
+    const navTarget = activeScreen === 'join' ? 'sync' : activeScreen;
+    document.querySelectorAll('[data-nav]').forEach((btn) => {
+      const isMatch = btn.getAttribute('data-nav') === navTarget;
+      btn.classList.toggle('is-active', isMatch);
+      if (isMatch) {
+        btn.setAttribute('aria-current', 'page');
+      } else {
+        btn.removeAttribute('aria-current');
+      }
+    });
+  }
+
+  function syncRoomGateAndBanner() {
+    const hasSession = state.role !== null;
+    if (el['room-idle-gate'] && el['workspace-shell']) {
+      el['room-idle-gate'].hidden = hasSession;
+      el['workspace-shell'].hidden = !hasSession;
+    }
+    if (el['home-active-session-bar']) {
+      el['home-active-session-bar'].hidden = !hasSession;
+      if (hasSession) {
+        const count = getEffectiveRoster().length;
+        el['home-active-session-meta'].textContent = `${count} device${count === 1 ? '' : 's'} online · ${
+          state.role === 'host' ? 'Hosting room' : 'Joined as guest'
+        }`;
+        if (el['btn-home-add-user']) {
+          el['btn-home-add-user'].hidden = state.role !== 'host';
+        }
+      }
+    }
+  }
+
   function showScreen(screenName) {
     state.screen = screenName;
     el['view-home'].hidden = screenName !== 'home';
     el['view-join'].hidden = screenName !== 'join';
     el['view-sync'].hidden = screenName !== 'sync';
+    if (el['view-files']) el['view-files'].hidden = screenName !== 'files';
+    if (el['view-settings']) el['view-settings'].hidden = screenName !== 'settings';
+
+    syncNavButtons(screenName);
+    syncRoomGateAndBanner();
+
+    if (screenName === 'files') {
+      renderFileTransfers();
+    } else if (screenName === 'settings') {
+      syncSettingsUi();
+    }
+
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
@@ -269,6 +450,31 @@
     state.statusKind = kind;
     el['app-status-text'].textContent = text;
     el['app-status-dot'].className = `status-indicator status-${kind}`;
+
+    if (el['home-status-dot']) {
+      el['home-status-dot'].className = `status-indicator status-${kind}`;
+    }
+    if (el['home-status-label']) {
+      el['home-status-label'].textContent =
+        kind === 'connected'
+          ? 'Connected'
+          : kind === 'working'
+          ? 'Connecting'
+          : kind === 'error'
+          ? 'Attention'
+          : 'Standby';
+    }
+    if (el['home-status-detail']) {
+      el['home-status-detail'].textContent =
+        kind === 'connected'
+          ? text
+          : kind === 'working'
+          ? text
+          : 'Devices discover each other directly on your Wi-Fi subnet via a two-way QR SDP exchange.';
+    }
+    if (el['settings-connection-summary']) {
+      el['settings-connection-summary'].textContent = text;
+    }
   }
 
   let toastTimer = null;
@@ -286,6 +492,35 @@
     el['app-offline-badge'].textContent = offline
       ? 'Offline mode · Local Wi-Fi ready'
       : 'Cached · Zero-internet ready';
+    if (el['settings-network-status']) {
+      el['settings-network-status'].textContent = offline ? 'Offline (Local Wi-Fi)' : 'Online';
+    }
+  }
+
+  function syncSettingsUi() {
+    syncSelfIdentityUi();
+    if (el['settings-display-name'] && el['settings-display-name'].value !== state.selfName) {
+      el['settings-display-name'].value = state.selfName;
+    }
+    if (el['settings-connection-summary']) {
+      el['settings-connection-summary'].textContent = state.statusText;
+    }
+    if (el['settings-wakelock-status']) {
+      el['settings-wakelock-status'].textContent = el['app-wakelock-label'].textContent;
+    }
+    if (el['settings-sw-status']) {
+      if (!('serviceWorker' in navigator)) {
+        el['settings-sw-status'].textContent = 'Unavailable in this browser';
+      } else if (navigator.serviceWorker.controller) {
+        el['settings-sw-status'].textContent = 'Active · Assets pre-cached';
+      } else {
+        el['settings-sw-status'].textContent = 'Ready to cache';
+      }
+    }
+    if (el['btn-settings-install'] && el['btn-install-app']) {
+      el['btn-settings-install'].hidden = el['btn-install-app'].hidden;
+      el['btn-settings-install'].textContent = el['btn-install-app'].textContent || 'Install App';
+    }
   }
 
   function openMobileRoster() {
@@ -304,20 +539,24 @@
   async function requestWakeLock() {
     if (!('wakeLock' in navigator)) {
       el['app-wakelock-label'].textContent = 'Wake Lock unavailable';
+      if (el['settings-wakelock-status']) el['settings-wakelock-status'].textContent = 'Unavailable';
       return;
     }
     try {
       if (state.wakeLock) return;
       state.wakeLock = await navigator.wakeLock.request('screen');
       el['app-wakelock-label'].textContent = 'Screen kept awake';
+      if (el['settings-wakelock-status']) el['settings-wakelock-status'].textContent = 'Active (Screen awake)';
       state.wakeLock.addEventListener('release', () => {
         state.wakeLock = null;
         if (state.screen === 'home') {
           el['app-wakelock-label'].textContent = 'Wake Lock idle';
+          if (el['settings-wakelock-status']) el['settings-wakelock-status'].textContent = 'Idle';
         }
       });
     } catch (_err) {
       el['app-wakelock-label'].textContent = 'Keep screen awake manually';
+      if (el['settings-wakelock-status']) el['settings-wakelock-status'].textContent = 'Manual';
     }
   }
 
@@ -331,6 +570,7 @@
       state.wakeLock = null;
     }
     el['app-wakelock-label'].textContent = 'Wake Lock idle';
+    if (el['settings-wakelock-status']) el['settings-wakelock-status'].textContent = 'Idle';
   }
 
   async function triggerForegroundRecovery() {
@@ -877,6 +1117,37 @@
     setStatus(connectedCount > 1 ? STATUS.CONNECTED : STATUS.WAITING_SCAN, connectedCount > 1 ? 'connected' : 'working');
   }
 
+  function updateInviteStepper(step) {
+    const s1 = el['invite-stepper-1'];
+    const s2 = el['invite-stepper-2'];
+    const s3 = el['invite-stepper-3'];
+    if (!s1 || !s2 || !s3) return;
+    [s1, s2, s3].forEach((node) => node.classList.remove('is-active', 'is-done'));
+    if (step === 1) {
+      s1.classList.add('is-active');
+    } else if (step === 2) {
+      s1.classList.add('is-done');
+      s2.classList.add('is-active');
+    } else if (step === 3) {
+      s1.classList.add('is-done');
+      s2.classList.add('is-done');
+      s3.classList.add('is-active');
+    }
+  }
+
+  function updateJoinStepper(step) {
+    const s1 = el['join-stepper-1'];
+    const s2 = el['join-stepper-2'];
+    if (!s1 || !s2) return;
+    [s1, s2].forEach((node) => node.classList.remove('is-active', 'is-done'));
+    if (step === 1) {
+      s1.classList.add('is-active');
+    } else if (step === 2) {
+      s1.classList.add('is-done');
+      s2.classList.add('is-active');
+    }
+  }
+
   async function openInviteModalForNewGuest() {
     if (state.role !== 'host') return;
     discardPendingInvite();
@@ -897,6 +1168,7 @@
     state.pendingInvite = slot;
 
     el['invite-slot-subtitle'].textContent = `Inviting Guest #${guestNum} to join this room`;
+    updateInviteStepper(1);
     el['invite-step-prep'].hidden = false;
     el['invite-step-qr'].hidden = true;
     el['invite-step-scan'].hidden = true;
@@ -929,7 +1201,7 @@
 
       const qrInfo = renderQrToCanvas(el['host-qr-canvas'], encodedOffer);
       el['host-offer-text'].value = encodedOffer;
-      el['host-qr-meta'].textContent = `${encodedOffer.length} chars · ${candStats.hostCandidates} local candidate${candStats.hostCandidates === 1 ? '' : 's'} · QR v${Math.ceil((qrInfo.moduleCount - 17) / 4)}`;
+      el['host-qr-meta'].textContent = `${encodedOffer.length} chars · ${candStats.hostCount} local candidate${candStats.hostCount === 1 ? '' : 's'} · QR v${Math.ceil((qrInfo.moduleCount - 17) / 4)}`;
 
       if (!cameraGranted || (candStats.ipv4Count === 0 && candStats.mdnsCount > 0)) {
         el['host-ice-warning'].hidden = false;
@@ -937,6 +1209,7 @@
 
       el['invite-step-prep'].hidden = true;
       el['invite-step-qr'].hidden = false;
+      updateInviteStepper(2);
       setStatus(STATUS.WAITING_SCAN, 'working');
     } catch (err) {
       showToast(`Could not create invite: ${err.message}`);
@@ -1250,6 +1523,7 @@
   function openHostAnswerScanner() {
     el['invite-step-qr'].hidden = true;
     el['invite-step-scan'].hidden = false;
+    updateInviteStepper(3);
     startCameraScanner(el['host-scan-video'], el['host-scan-status'], applyHostAnswerCode);
   }
 
@@ -1257,6 +1531,7 @@
     stopCameraScanner();
     el['invite-step-scan'].hidden = true;
     el['invite-step-qr'].hidden = false;
+    updateInviteStepper(2);
   }
 
   async function applyHostAnswerCode(rawCode) {
@@ -1308,6 +1583,7 @@
     el['join-step-scan'].hidden = false;
     el['join-step-qr'].hidden = true;
     el['join-offer-paste'].value = '';
+    updateJoinStepper(1);
 
     setStatus(STATUS.WAITING_SCAN, 'working');
     await requestWakeLock();
@@ -1376,6 +1652,7 @@
 
       el['join-step-scan'].hidden = true;
       el['join-step-qr'].hidden = false;
+      updateJoinStepper(2);
       setStatus(STATUS.WAITING_SCAN, 'working');
     } catch (err) {
       setStatus(STATUS.WAITING_SCAN, 'error');
@@ -1574,6 +1851,7 @@
     const totalCount = roster.length;
     el['sidebar-peer-count'].textContent = `${totalCount} device${totalCount === 1 ? '' : 's'} online`;
     el['mobile-roster-count'].textContent = String(totalCount);
+    syncRoomGateAndBanner();
 
     el['btn-channel-all'].classList.toggle('is-selected', state.activeTarget === 'all');
 
@@ -1605,10 +1883,22 @@
         closeMobileRoster();
       });
 
+      const avatarWrap = document.createElement('span');
+      avatarWrap.className = 'roster-avatar-wrap';
+
       const avatar = document.createElement('span');
       const toneClass = peer.toneIndex >= 0 ? `avatar-tone-${peer.toneIndex % 5}` : 'avatar-room';
       avatar.className = `avatar-circle ${toneClass}`;
       avatar.textContent = getInitials(peer.name);
+
+      const onlineDot = document.createElement('span');
+      onlineDot.className = 'roster-online-dot';
+      onlineDot.setAttribute('aria-hidden', 'true');
+
+      avatarWrap.appendChild(avatar);
+      if (peer.connected) {
+        avatarWrap.appendChild(onlineDot);
+      }
 
       const info = document.createElement('span');
       info.className = 'roster-info';
@@ -1621,7 +1911,7 @@
 
       info.appendChild(nameSpan);
       info.appendChild(subSpan);
-      btn.appendChild(avatar);
+      btn.appendChild(avatarWrap);
       btn.appendChild(info);
       listEl.appendChild(btn);
     });
@@ -1674,15 +1964,148 @@
   }
 
   function updateFileProgressInDom(msg) {
-    const bar = document.querySelector(`[data-file-bar="${msg.id}"]`);
-    const label = document.querySelector(`[data-file-status="${msg.id}"]`);
     const pct = msg.size > 0 ? Math.min(100, Math.round((msg.transferred / msg.size) * 100)) : 100;
-    if (bar) bar.style.width = `${pct}%`;
-    if (label) {
-      label.textContent = msg.complete
-        ? `${formatBytes(msg.size)} · Ready`
-        : `${formatBytes(msg.transferred)} / ${formatBytes(msg.size)} (${pct}%)`;
+    const statusText = msg.complete
+      ? `${formatBytes(msg.size)} · Ready`
+      : `${formatBytes(msg.transferred)} / ${formatBytes(msg.size)} (${pct}%)`;
+
+    document.querySelectorAll(`[data-file-bar="${msg.id}"]`).forEach((bar) => {
+      bar.style.width = `${pct}%`;
+    });
+    document.querySelectorAll(`[data-file-status="${msg.id}"]`).forEach((label) => {
+      label.textContent = statusText;
+    });
+    document.querySelectorAll(`[data-file-state="${msg.id}"]`).forEach((badge) => {
+      badge.textContent = msg.complete
+        ? 'Completed'
+        : msg.direction === 'out'
+        ? `Uploading ${pct}%`
+        : `Receiving ${pct}%`;
+    });
+  }
+
+  function renderFileTransfers() {
+    if (!el['files-list']) return;
+    const allFiles = state.messages.filter((m) => m.kind === 'file');
+    const completedFiles = allFiles.filter((m) => m.complete);
+    const totalBytes = allFiles.reduce((acc, m) => acc + (Number(m.size) || 0), 0);
+
+    el['files-stat-total'].textContent = String(allFiles.length);
+    el['files-stat-completed'].textContent = String(completedFiles.length);
+    el['files-stat-bytes'].textContent = formatBytes(totalBytes);
+
+    const filtered = allFiles.filter((m) => {
+      if (state.filesFilter === 'in') return m.direction === 'in';
+      if (state.filesFilter === 'out') return m.direction === 'out';
+      return true;
+    });
+
+    const listEl = el['files-list'];
+    listEl.innerHTML = '';
+
+    if (filtered.length === 0) {
+      listEl.hidden = true;
+      el['files-empty-state'].hidden = false;
+      const connected = hasAnyOpenConnection();
+      el['files-empty-title'].textContent =
+        allFiles.length > 0 ? 'No transfers in this filter' : 'No file transfers yet';
+      el['files-empty-copy'].textContent = connected
+        ? 'Select files to stream directly over local Wi-Fi in 16 KB backpressure-controlled chunks.'
+        : 'Host or join a local Wi-Fi room first, then attach files from the room or right here.';
+      el['btn-files-empty-action'].textContent = connected ? 'Select Files to Send' : 'Go to Home';
+      return;
     }
+
+    el['files-empty-state'].hidden = true;
+    listEl.hidden = false;
+
+    filtered
+      .slice()
+      .reverse()
+      .forEach((msg) => {
+        const card = document.createElement('article');
+        card.className = 'surface-card transfer-card';
+
+        const head = document.createElement('div');
+        head.className = 'transfer-card-head';
+        head.appendChild(createFileIconEl(msg.name, msg.mime));
+
+        const info = document.createElement('div');
+        info.className = 'transfer-info';
+
+        const nameEl = document.createElement('h3');
+        nameEl.className = 'transfer-name';
+        nameEl.textContent = msg.name;
+
+        const targetLabel =
+          msg.targetId && msg.targetId !== 'all' ? 'Direct message' : '#Everyone';
+        const peerLabel =
+          msg.direction === 'out' ? `Sent to ${targetLabel}` : `From ${msg.fromName || 'Peer'}`;
+
+        const metaEl = document.createElement('div');
+        metaEl.className = 'transfer-meta tabular-nums';
+        metaEl.setAttribute('data-file-status', String(msg.id));
+        const pct =
+          msg.size > 0 ? Math.min(100, Math.round((msg.transferred / msg.size) * 100)) : 100;
+        metaEl.textContent = msg.complete
+          ? `${formatBytes(msg.size)} · Ready`
+          : `${formatBytes(msg.transferred)} / ${formatBytes(msg.size)} (${pct}%)`;
+
+        const subMetaEl = document.createElement('div');
+        subMetaEl.className = 'transfer-meta tabular-nums';
+        subMetaEl.textContent = `${peerLabel} · ${formatTime(msg.timestamp)}`;
+
+        info.appendChild(nameEl);
+        info.appendChild(metaEl);
+        info.appendChild(subMetaEl);
+
+        const stateEl = document.createElement('span');
+        stateEl.className = `transfer-state ${msg.complete ? 'is-complete' : 'is-active'}`;
+        stateEl.setAttribute('data-file-state', String(msg.id));
+        stateEl.textContent = msg.complete
+          ? 'Completed'
+          : msg.direction === 'out'
+          ? `Uploading ${pct}%`
+          : `Receiving ${pct}%`;
+
+        head.appendChild(info);
+        head.appendChild(stateEl);
+        card.appendChild(head);
+
+        if (!msg.complete) {
+          const progWrap = document.createElement('div');
+          progWrap.className = 'msg-file-progress';
+          const progBar = document.createElement('div');
+          progBar.className = 'msg-file-progress-bar';
+          progBar.setAttribute('data-file-bar', String(msg.id));
+          progBar.style.width = `${pct}%`;
+          progWrap.appendChild(progBar);
+          card.appendChild(progWrap);
+        } else if (msg.blobUrl) {
+          if (msg.mime && msg.mime.startsWith('image/')) {
+            const previewWrap = document.createElement('div');
+            previewWrap.className = 'transfer-preview-wrap';
+            const img = document.createElement('img');
+            img.className = 'transfer-preview-img';
+            img.src = msg.blobUrl;
+            img.alt = msg.name;
+            previewWrap.appendChild(img);
+            card.appendChild(previewWrap);
+          }
+
+          const footer = document.createElement('div');
+          footer.className = 'transfer-footer';
+          const dlLink = document.createElement('a');
+          dlLink.className = 'msg-file-download';
+          dlLink.href = msg.blobUrl;
+          dlLink.download = msg.name;
+          dlLink.textContent = msg.direction === 'in' ? 'Save File' : 'Download Copy';
+          footer.appendChild(dlLink);
+          card.appendChild(footer);
+        }
+
+        listEl.appendChild(card);
+      });
   }
 
   function getVisibleMessages() {
@@ -1707,6 +2130,7 @@
   function renderMessages() {
     const container = el['sync-messages'];
     container.innerHTML = '';
+    container.classList.toggle('is-compact', state.prefs.compactBubbles);
 
     const visible = getVisibleMessages();
     if (visible.length === 0) {
@@ -1717,6 +2141,7 @@
         state.role === 'host' && buildHostRosterArray().length === 1
           ? 'Tap "+ Add User via QR" to invite one or multiple devices into this room.'
           : 'Send messages, structured JSON payloads, or attach files over local Wi-Fi.';
+      renderFileTransfers();
       return;
     }
 
@@ -1787,10 +2212,6 @@
         const fileTop = document.createElement('div');
         fileTop.className = 'msg-file-top';
 
-        const badge = document.createElement('span');
-        badge.className = 'file-type-badge';
-        badge.textContent = getFileBadge(msg.name, msg.mime);
-
         const fileHeader = document.createElement('div');
         fileHeader.className = 'msg-file-header';
 
@@ -1809,7 +2230,7 @@
 
         fileHeader.appendChild(fileName);
         fileHeader.appendChild(fileSub);
-        fileTop.appendChild(badge);
+        fileTop.appendChild(createFileIconEl(msg.name, msg.mime));
         fileTop.appendChild(fileHeader);
         fileBox.appendChild(fileTop);
 
@@ -1856,7 +2277,10 @@
       container.appendChild(row);
     });
 
-    el['sync-feed-wrap'].scrollTop = el['sync-feed-wrap'].scrollHeight;
+    if (state.prefs.autoScroll) {
+      el['sync-feed-wrap'].scrollTop = el['sync-feed-wrap'].scrollHeight;
+    }
+    renderFileTransfers();
   }
 
   function hasAnyOpenConnection() {
@@ -2157,6 +2581,7 @@
     if (!options.keepScreen) {
       state.role = null;
       syncSelfIdentityUi();
+      syncRoomGateAndBanner();
       releaseWakeLock();
       setStatus(STATUS.IDLE, 'neutral');
       showScreen('home');
@@ -2175,12 +2600,17 @@
 
     if (isStandalone) {
       el['btn-install-app'].hidden = true;
+      if (el['btn-settings-install']) el['btn-settings-install'].hidden = true;
       return;
     }
 
     if (isIOS) {
       el['btn-install-app'].hidden = false;
       el['btn-install-app'].textContent = 'Install on iOS';
+      if (el['btn-settings-install']) {
+        el['btn-settings-install'].hidden = false;
+        el['btn-settings-install'].textContent = 'Install on iOS';
+      }
     }
 
     window.addEventListener('beforeinstallprompt', (event) => {
@@ -2188,20 +2618,26 @@
       state.deferredInstallPrompt = event;
       el['btn-install-app'].hidden = false;
       el['btn-install-app'].textContent = 'Install App';
+      if (el['btn-settings-install']) {
+        el['btn-settings-install'].hidden = false;
+        el['btn-settings-install'].textContent = 'Install App';
+      }
     });
 
     window.addEventListener('appinstalled', () => {
       state.deferredInstallPrompt = null;
       el['btn-install-app'].hidden = true;
+      if (el['btn-settings-install']) el['btn-settings-install'].hidden = true;
       showToast('App installed for offline launch');
     });
 
-    el['btn-install-app'].addEventListener('click', async () => {
+    const triggerInstall = async () => {
       if (state.deferredInstallPrompt) {
         await state.deferredInstallPrompt.prompt();
         const choice = await state.deferredInstallPrompt.userChoice;
         if (choice && choice.outcome === 'accepted') {
           el['btn-install-app'].hidden = true;
+          if (el['btn-settings-install']) el['btn-settings-install'].hidden = true;
         }
         state.deferredInstallPrompt = null;
         return;
@@ -2209,7 +2645,12 @@
       if (isIOS) {
         el['ios-install-modal'].hidden = false;
       }
-    });
+    };
+
+    el['btn-install-app'].addEventListener('click', triggerInstall);
+    if (el['btn-settings-install']) {
+      el['btn-settings-install'].addEventListener('click', triggerInstall);
+    }
   }
 
   function registerServiceWorker() {
@@ -2232,18 +2673,53 @@
   // Event Binding & Boot
   // ---------------------------------------------------------------------------
   function bindEvents() {
-    el['input-display-name'].addEventListener('input', (e) => {
-      state.selfName = e.target.value.trim() || defaultDeviceName();
+    const handleNameChange = (rawVal) => {
+      state.selfName = rawVal.trim() || defaultDeviceName();
+      if (el['input-display-name'].value !== rawVal) el['input-display-name'].value = rawVal;
+      if (el['settings-display-name'] && el['settings-display-name'].value !== rawVal) {
+        el['settings-display-name'].value = rawVal;
+      }
       syncSelfIdentityUi();
       try {
-        localStorage.setItem(NAME_STORAGE_KEY, e.target.value);
+        localStorage.setItem(NAME_STORAGE_KEY, rawVal);
       } catch (_err) {
         // Ignore
       }
+    };
+
+    el['input-display-name'].addEventListener('input', (e) => handleNameChange(e.target.value));
+    if (el['settings-display-name']) {
+      el['settings-display-name'].addEventListener('input', (e) => handleNameChange(e.target.value));
+    }
+
+    // Primary Navigation (Desktop Top Nav & Mobile Bottom Tabs)
+    document.querySelectorAll('[data-nav]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.getAttribute('data-nav');
+        if (target) showScreen(target);
+      });
     });
+
+    if (el['brand-home-link']) {
+      el['brand-home-link'].addEventListener('click', (e) => {
+        e.preventDefault();
+        showScreen('home');
+      });
+    }
 
     el['btn-start-host'].addEventListener('click', startHostRoom);
     el['btn-start-join'].addEventListener('click', startJoinFlow);
+    if (el['btn-room-host']) el['btn-room-host'].addEventListener('click', startHostRoom);
+    if (el['btn-room-join']) el['btn-room-join'].addEventListener('click', startJoinFlow);
+    if (el['btn-home-return-room']) {
+      el['btn-home-return-room'].addEventListener('click', () => showScreen('sync'));
+    }
+    if (el['btn-home-add-user']) {
+      el['btn-home-add-user'].addEventListener('click', () => {
+        showScreen('sync');
+        openInviteModalForNewGuest();
+      });
+    }
     el['btn-join-back'].addEventListener('click', () => resetSession());
 
     // Mobile roster drawer
@@ -2278,6 +2754,43 @@
       el['btn-filter-all'].classList.remove('is-active');
       renderMessages();
     });
+
+    // Dedicated File Transfers view filters & actions
+    const setFilesFilter = (filter) => {
+      state.filesFilter = filter;
+      el['btn-files-filter-all'].classList.toggle('is-active', filter === 'all');
+      el['btn-files-filter-in'].classList.toggle('is-active', filter === 'in');
+      el['btn-files-filter-out'].classList.toggle('is-active', filter === 'out');
+      renderFileTransfers();
+    };
+    if (el['btn-files-filter-all']) {
+      el['btn-files-filter-all'].addEventListener('click', () => setFilesFilter('all'));
+    }
+    if (el['btn-files-filter-in']) {
+      el['btn-files-filter-in'].addEventListener('click', () => setFilesFilter('in'));
+    }
+    if (el['btn-files-filter-out']) {
+      el['btn-files-filter-out'].addEventListener('click', () => setFilesFilter('out'));
+    }
+    if (el['btn-files-send']) {
+      el['btn-files-send'].addEventListener('click', () => {
+        if (!hasAnyOpenConnection()) {
+          showToast('Connect to a room first to send files.');
+          showScreen('home');
+          return;
+        }
+        el['sync-file-input'].click();
+      });
+    }
+    if (el['btn-files-empty-action']) {
+      el['btn-files-empty-action'].addEventListener('click', () => {
+        if (hasAnyOpenConnection()) {
+          el['sync-file-input'].click();
+        } else {
+          showScreen('home');
+        }
+      });
+    }
 
     // Host Invite Modal (+ Add User anytime)
     el['btn-open-add-user'].addEventListener('click', () => {
@@ -2409,12 +2922,41 @@
       }
     });
 
-    el['btn-clear-messages'].addEventListener('click', () => {
+    const clearChatMessages = () => {
       state.messages = [];
       revokeSessionBlobUrls();
       renderMessages();
-    });
+      showToast('Room messages cleared');
+    };
+
+    el['btn-clear-messages'].addEventListener('click', clearChatMessages);
     el['btn-disconnect'].addEventListener('click', () => resetSession());
+
+    // Settings controls
+    if (el['btn-settings-clear']) {
+      el['btn-settings-clear'].addEventListener('click', clearChatMessages);
+    }
+    if (el['btn-settings-leave']) {
+      el['btn-settings-leave'].addEventListener('click', () => resetSession());
+    }
+    if (el['btn-settings-guide']) {
+      el['btn-settings-guide'].addEventListener('click', () => {
+        el['guide-modal'].hidden = false;
+      });
+    }
+    if (el['toggle-auto-scroll']) {
+      el['toggle-auto-scroll'].addEventListener('change', (e) => {
+        state.prefs.autoScroll = !!e.target.checked;
+        savePreferences();
+      });
+    }
+    if (el['toggle-compact-bubbles']) {
+      el['toggle-compact-bubbles'].addEventListener('change', (e) => {
+        state.prefs.compactBubbles = !!e.target.checked;
+        savePreferences();
+        renderMessages();
+      });
+    }
 
     // Guide & Install Modals
     el['btn-open-guide'].addEventListener('click', () => {
@@ -2441,6 +2983,7 @@
   function init() {
     cacheDom();
     initDisplayName();
+    initPreferences();
     bindEvents();
     setupPwaInstall();
     setupWakeLockVisibilityReacquire();

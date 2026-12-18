@@ -2,13 +2,13 @@
   "id": "/",
   "name": "LanBridge — Local Wi-Fi Sync",
   "short_name": "LanBridge",
-  "description": "Offline-first peer-to-peer WebRTC messaging and JSON transfer over local Wi-Fi using a two-way QR handshake.",
+  "description": "Offline-first peer-to-peer WebRTC messaging, JSON sync, and file transfer over local Wi-Fi using a two-way QR handshake.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "theme_color": "#0f172a",
-  "background_color": "#f6f7f9",
+  "theme_color": "#09090F",
+  "background_color": "#09090F",
   "icons": [
     {
       "src": "/pwa-192x192.png",
