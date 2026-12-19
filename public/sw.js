@@ -4,7 +4,7 @@
  * (pako, qrcode-generator, jsQR) so the PWA launches and operates with zero internet.
  */
 
-const CACHE_VERSION = 'lanbridge-cache-v18';
+const CACHE_VERSION = 'lanbridge-cache-v19';
 
 const PRECACHE_ASSETS = [
   '/',

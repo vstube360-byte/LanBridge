@@ -176,6 +176,12 @@
               </button>
               <span id="notif-unread-dot" class="notif-dot" hidden aria-hidden="true"></span>
             </span>
+            <button type="button" id="btn-dock-aos" class="btn-icon" aria-label="Toggle Always On Screen" aria-pressed="false" title="Always On Screen (Keep Awake)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" stroke-linecap="round" />
+              </svg>
+            </button>
             <button type="button" id="btn-dock-pip" class="btn-icon" aria-label="Toggle floating miniplayer" title="Keep-Alive Miniplayer (iPad PiP)">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
                 <rect x="2" y="4" width="20" height="16" rx="2" />
@@ -643,6 +649,13 @@
                           <span class="pref-desc">Tighter vertical row spacing</span>
                         </span>
                         <input type="checkbox" id="toggle-compact-bubbles" class="toggle-input" />
+                      </label>
+                      <label class="pref-row" for="toggle-aos">
+                        <span>
+                          <span class="pref-title">Always On Screen (AOS)</span>
+                          <span class="pref-desc">Keeps your screen and tab awake so QR pairing and connections stay alive</span>
+                        </span>
+                        <input type="checkbox" id="toggle-aos" class="toggle-input" />
                       </label>
                       <label class="pref-row" for="toggle-auto-pip">
                         <span>

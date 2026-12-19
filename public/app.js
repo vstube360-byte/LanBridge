@@ -159,6 +159,7 @@
       accent: '#9ee822',
       autoScroll: true,
       compactBubbles: false,
+      alwaysOnScreen: false,
       autoPip: true,
       keepAliveAudio: true,
       desktopNotifs: false,
@@ -178,7 +179,7 @@
     'btn-toggle-dms-sec','btn-sidebar-new-dm','sidebar-dms-body',
     'nav-devices','sidebar-online-count','nav-transfers','sidebar-active-transfers','nav-settings',
     'btn-self-profile','dock-self-avatar','dock-self-initials','dock-self-name','dock-self-status',
-    'btn-open-notifications','notif-unread-dot','btn-dock-pip',
+    'btn-open-notifications','notif-unread-dot','btn-dock-aos','btn-dock-pip',
     'btn-open-sidebar','btn-global-search',
     'view-chat','chat-layout','btn-chat-back-mobile','chat-title','chat-subtitle',
     'btn-filter-all','btn-filter-files','btn-mute-convo','btn-toggle-members',
@@ -199,7 +200,7 @@
     'transfers-empty','transfers-empty-title','transfers-empty-copy','btn-transfers-empty-cta','transfers-grid',
     'view-search','page-search-input','page-search-results',
     'view-settings','settings-avatar-preview','btn-settings-upload-avatar','btn-settings-remove-avatar','settings-avatar-input','settings-display-name','settings-username','settings-custom-status',
-    'toggle-auto-scroll','toggle-compact-bubbles','toggle-auto-pip','toggle-keepalive-audio','btn-settings-pip',
+    'toggle-auto-scroll','toggle-compact-bubbles','toggle-aos','toggle-auto-pip','toggle-keepalive-audio','btn-settings-pip',
     'settings-sw-status','settings-network-status','settings-wakelock-status','btn-settings-offline','btn-settings-install',
     'accent-swatches','input-custom-accent',
     'toggle-notif-desktop','notif-permission-label','toggle-notif-badges','btn-request-notif-perm','settings-muted-list',
@@ -733,6 +734,7 @@
         if (typeof parsed.accent === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.accent)) state.prefs.accent = parsed.accent;
         if (typeof parsed.autoScroll === 'boolean') state.prefs.autoScroll = parsed.autoScroll;
         if (typeof parsed.compactBubbles === 'boolean') state.prefs.compactBubbles = parsed.compactBubbles;
+        if (typeof parsed.alwaysOnScreen === 'boolean') state.prefs.alwaysOnScreen = parsed.alwaysOnScreen;
         if (typeof parsed.autoPip === 'boolean') state.prefs.autoPip = parsed.autoPip;
         if (typeof parsed.keepAliveAudio === 'boolean') state.prefs.keepAliveAudio = parsed.keepAliveAudio;
         if (typeof parsed.desktopNotifs === 'boolean') state.prefs.desktopNotifs = parsed.desktopNotifs;
@@ -743,6 +745,7 @@
 
     if (el['toggle-auto-scroll']) el['toggle-auto-scroll'].checked = state.prefs.autoScroll;
     if (el['toggle-compact-bubbles']) el['toggle-compact-bubbles'].checked = state.prefs.compactBubbles;
+    if (el['toggle-aos']) el['toggle-aos'].checked = state.prefs.alwaysOnScreen;
     if (el['toggle-auto-pip']) el['toggle-auto-pip'].checked = state.prefs.autoPip;
     if (el['toggle-keepalive-audio']) el['toggle-keepalive-audio'].checked = state.prefs.keepAliveAudio;
     if (el['toggle-notif-desktop']) el['toggle-notif-desktop'].checked = state.prefs.desktopNotifs;
@@ -1175,8 +1178,13 @@
       }
     }
     if (el['settings-wakelock-status']) {
-      el['settings-wakelock-status'].textContent = state.wakeLock ? 'Screen Awake' : 'Idle';
+      if (state.prefs.alwaysOnScreen) {
+        el['settings-wakelock-status'].textContent = state.wakeLock ? 'Always On · Screen Awake' : 'Always On · Keep-Alive';
+      } else {
+        el['settings-wakelock-status'].textContent = state.wakeLock ? 'Screen Awake' : 'Idle';
+      }
     }
+    syncAlwaysOnScreenUi();
     if (el['settings-msg-count']) {
       el['settings-msg-count'].textContent = String(state.messages.filter((m) => m.direction !== 'system').length);
     }
@@ -1873,10 +1881,51 @@
     syncSettingsUi();
   }
 
+  function syncAlwaysOnScreenUi() {
+    const on = Boolean(state.prefs.alwaysOnScreen);
+    if (el['toggle-aos']) el['toggle-aos'].checked = on;
+    if (el['btn-dock-aos']) {
+      el['btn-dock-aos'].classList.toggle('is-active', on);
+      el['btn-dock-aos'].setAttribute('aria-pressed', String(on));
+      el['btn-dock-aos'].title = on ? 'Always On Screen: ON (tap to turn off)' : 'Always On Screen (Keep Awake)';
+    }
+  }
+
+  async function setAlwaysOnScreen(enabled, { notify = true } = {}) {
+    state.prefs.alwaysOnScreen = Boolean(enabled);
+    savePreferences();
+    syncAlwaysOnScreenUi();
+
+    if (state.prefs.alwaysOnScreen) {
+      await requestWakeLock();
+      ensurePipStreamReady();
+      if (state.pipStream) attachSilentAudioTrackIfPossible(state.pipStream);
+      startKeepAliveAudio();
+      startKeepAliveHeartbeat();
+      startPipDrawLoop();
+      if (notify) {
+        showToast(state.wakeLock ? 'Always On Screen enabled' : 'Keep-Alive enabled (Screen Wake Lock unsupported here)');
+      }
+    } else {
+      await releaseWakeLock();
+      if (!state.miniplayerOpen && !isInSystemPip()) {
+        stopKeepAliveAudio();
+        stopPipDrawLoop();
+      }
+      if (notify) showToast('Always On Screen off');
+    }
+    syncSettingsUi();
+  }
+
   function triggerForegroundRecovery() {
+    if (state.prefs.alwaysOnScreen) {
+      requestWakeLock();
+      ensurePipStreamReady();
+      startKeepAliveAudio();
+      return;
+    }
     if (!state.roomId) return;
     requestWakeLock();
-    pollSignalOnce();
   }
 
   function setupWakeLockVisibilityReacquire() {
@@ -1905,6 +1954,11 @@
 
     // Arm PiP video + silent audio + MediaSession on the first user interaction
     const armOnce = () => {
+      if (state.prefs.alwaysOnScreen) {
+        requestWakeLock();
+        ensurePipStreamReady();
+        startKeepAliveAudio();
+      }
       armAutoPipMedia();
     };
     document.addEventListener('pointerdown', armOnce, { passive: true });
@@ -4247,6 +4301,7 @@
       }
     });
     el['btn-clear-notifs'].addEventListener('click', () => { state.notifications = []; renderNotificationsPanel(); });
+    el['btn-dock-aos'].addEventListener('click', () => setAlwaysOnScreen(!state.prefs.alwaysOnScreen));
     el['btn-dock-pip'].addEventListener('click', () => { if (state.miniplayerOpen) hideMiniplayer({ forceExitPip: true }); else showMiniplayer(); });
 
     // Top bar global search (Ctrl+K)
@@ -4442,6 +4497,11 @@
     el['settings-custom-status'].addEventListener('input', (e) => saveProfile({ customStatus: e.target.value }));
     el['toggle-auto-scroll'].addEventListener('change', (e) => { state.prefs.autoScroll = !!e.target.checked; savePreferences(); });
     el['toggle-compact-bubbles'].addEventListener('change', (e) => { state.prefs.compactBubbles = !!e.target.checked; savePreferences(); renderMessages(); });
+    if (el['toggle-aos']) {
+      el['toggle-aos'].addEventListener('change', (e) => {
+        setAlwaysOnScreen(!!e.target.checked);
+      });
+    }
     if (el['toggle-auto-pip']) {
       el['toggle-auto-pip'].addEventListener('change', (e) => {
         state.prefs.autoPip = !!e.target.checked;
@@ -4588,6 +4648,9 @@
     registerServiceWorker();
     countCachedAppAssets();
     await restoreSavedRoomOnBoot();
+    if (state.prefs.alwaysOnScreen) {
+      setAlwaysOnScreen(true, { notify: false });
+    }
     applyRoute();
   }
 
