@@ -409,6 +409,13 @@
                         Files
                       </button>
                     </div>
+                    <button type="button" id="btn-header-pip" class="btn-ghost-sm" title="Float miniplayer on screen (keeps iPad connected)">
+                      <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <rect x="2" y="4" width="20" height="16" rx="2" />
+                        <rect x="11" y="11" width="8" height="6" rx="1" fill="currentColor" fill-opacity="0.25" />
+                      </svg>
+                      <span id="btn-header-pip-label">PiP</span>
+                    </button>
                     <button type="button" id="btn-header-add-user" class="btn-primary btn-xs">
                       Room QR
                     </button>
@@ -634,6 +641,20 @@
                     </div>
                     <input type="checkbox" id="toggle-compact-bubbles" class="toggle-input" />
                   </label>
+
+                  <label class="pref-row" for="toggle-keepalive-audio">
+                    <div>
+                      <span class="pref-label">Silent keep-alive audio</span>
+                      <span class="pref-desc">Helps prevent iPadOS from sleeping during PiP</span>
+                    </div>
+                    <input type="checkbox" id="toggle-keepalive-audio" class="toggle-input" checked />
+                  </label>
+                </div>
+
+                <div class="settings-actions">
+                  <button type="button" id="btn-settings-pip" class="btn-secondary btn-sm">
+                    Open Floating Miniplayer
+                  </button>
                 </div>
               </div>
             </div>
@@ -847,6 +868,28 @@
           </div>
         </div>
       </div>
+
+      <!-- Floating Keep-Alive Miniplayer (Always-on HUD & iPadOS Picture-in-Picture) -->
+      <aside id="keepalive-miniplayer" class="miniplayer-dock" aria-label="Floating connection miniplayer" hidden>
+        <canvas id="pip-canvas" width="320" height="180" class="sr-only" aria-hidden="true"></canvas>
+        <div class="miniplayer-video-wrap">
+          <video id="pip-video" class="miniplayer-video" playsinline webkit-playsinline muted autoplay></video>
+        </div>
+        <div class="miniplayer-meta">
+          <span id="miniplayer-room-label" class="miniplayer-room">Room</span>
+          <span id="miniplayer-status-label" class="miniplayer-status tabular-nums">Standby</span>
+        </div>
+        <div class="miniplayer-actions">
+          <button type="button" id="btn-pip-toggle" class="btn-accent-sm miniplayer-btn" title="Pop out Picture-in-Picture over other apps">
+            Float
+          </button>
+          <button type="button" id="btn-miniplayer-close" class="miniplayer-close" aria-label="Hide miniplayer" title="Hide miniplayer">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+      </aside>
 
       <div id="toast-banner" class="toast-banner" role="status" aria-live="polite" hidden></div>
     </div>

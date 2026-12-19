@@ -115,12 +115,22 @@
     previewUrls: new Map(), // uid -> small image objectUrl (capped)
     progressThrottleTimers: new Map(),
 
+    // Floating Keep-Alive Miniplayer & iPadOS Picture-in-Picture
+    miniplayerOpen: false,
+    pipActive: false,
+    pipStream: null,
+    pipDrawTimer: null,
+    keepAliveTimer: null,
+    keepAliveAudioEl: null,
+    keepAliveAudioUrl: null,
+
     // PWA & Preferences
     deferredInstallPrompt: null,
     offlineCachedCount: 0,
     prefs: {
       autoScroll: true,
       compactBubbles: false,
+      keepAliveAudio: true,
     },
   };
 
@@ -187,6 +197,8 @@
       'host-add-user-wrap',
       'btn-open-add-user',
       'btn-header-add-user',
+      'btn-header-pip',
+      'btn-header-pip-label',
       'btn-channel-all',
       'roster-list',
       'sidebar-self-avatar',
@@ -236,6 +248,8 @@
       'btn-settings-install',
       'toggle-auto-scroll',
       'toggle-compact-bubbles',
+      'toggle-keepalive-audio',
+      'btn-settings-pip',
       'btn-settings-clear',
       'btn-settings-leave',
       'invite-modal',
@@ -271,6 +285,13 @@
       'btn-host-apply-paste',
       'host-scan-video',
       'host-scan-status',
+      'keepalive-miniplayer',
+      'pip-canvas',
+      'pip-video',
+      'miniplayer-room-label',
+      'miniplayer-status-label',
+      'btn-pip-toggle',
+      'btn-miniplayer-close',
       'toast-banner',
     ];
     ids.forEach((id) => {
@@ -571,12 +592,14 @@
         const parsed = JSON.parse(raw);
         if (typeof parsed.autoScroll === 'boolean') state.prefs.autoScroll = parsed.autoScroll;
         if (typeof parsed.compactBubbles === 'boolean') state.prefs.compactBubbles = parsed.compactBubbles;
+        if (typeof parsed.keepAliveAudio === 'boolean') state.prefs.keepAliveAudio = parsed.keepAliveAudio;
       }
     } catch (_err) {
       // Ignore
     }
     if (el['toggle-auto-scroll']) el['toggle-auto-scroll'].checked = state.prefs.autoScroll;
     if (el['toggle-compact-bubbles']) el['toggle-compact-bubbles'].checked = state.prefs.compactBubbles;
+    if (el['toggle-keepalive-audio']) el['toggle-keepalive-audio'].checked = state.prefs.keepAliveAudio;
     if (el['sync-messages']) {
       el['sync-messages'].classList.toggle('is-compact', state.prefs.compactBubbles);
     }
@@ -699,6 +722,7 @@
     }
     if (el['host-add-user-wrap']) el['host-add-user-wrap'].hidden = !hasRoom;
     if (el['btn-header-add-user']) el['btn-header-add-user'].hidden = !hasRoom;
+    if (el['btn-header-pip']) el['btn-header-pip'].hidden = !hasRoom;
 
     if (el['home-active-session-bar']) {
       el['home-active-session-bar'].hidden = !hasRoom;
@@ -753,6 +777,7 @@
     if (el['settings-connection-summary']) {
       el['settings-connection-summary'].textContent = text;
     }
+    syncMiniplayerUi();
   }
 
   let toastTimer = null;
@@ -804,6 +829,417 @@
     if (el['btn-settings-install'] && el['btn-install-app']) {
       el['btn-settings-install'].hidden = el['btn-install-app'].hidden;
       el['btn-settings-install'].textContent = el['btn-install-app'].textContent || 'Install App';
+    }
+    syncMiniplayerUi();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Floating Keep-Alive Miniplayer & iPadOS Picture-in-Picture (PiP)
+  // ---------------------------------------------------------------------------
+  function createSilentWavUrl() {
+    const sampleRate = 8000;
+    const numSamples = sampleRate; // 1 second of silence
+    const dataSize = numSamples * 2;
+    const buffer = new ArrayBuffer(44 + dataSize);
+    const view = new DataView(buffer);
+    const writeStr = (offset, str) => {
+      for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+    };
+
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + dataSize, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true); // PCM chunk size
+    view.setUint16(20, 1, true); // PCM format
+    view.setUint16(22, 1, true); // Mono
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true); // Byte rate
+    view.setUint16(32, 2, true); // Block align
+    view.setUint16(34, 16, true); // Bits per sample
+    writeStr(36, 'data');
+    view.setUint32(40, dataSize, true);
+    // Remaining bytes are already zeroed (true silence)
+
+    return URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+  }
+
+  function startKeepAliveAudio() {
+    if (!state.prefs.keepAliveAudio) return;
+    try {
+      if (!state.keepAliveAudioEl) {
+        state.keepAliveAudioUrl = createSilentWavUrl();
+        const audio = new Audio(state.keepAliveAudioUrl);
+        audio.loop = true;
+        audio.volume = 1.0;
+        audio.muted = false;
+        audio.preload = 'auto';
+        audio.setAttribute('playsinline', '');
+        audio.setAttribute('webkit-playsinline', '');
+        state.keepAliveAudioEl = audio;
+      }
+      if (state.keepAliveAudioEl.paused) {
+        state.keepAliveAudioEl.play().catch(() => {});
+      }
+    } catch (_err) {
+      // Ignore audio autoplay denials
+    }
+  }
+
+  function stopKeepAliveAudio() {
+    if (state.keepAliveAudioEl) {
+      try {
+        state.keepAliveAudioEl.pause();
+        state.keepAliveAudioEl.currentTime = 0;
+      } catch (_err) {
+        // Ignore
+      }
+    }
+  }
+
+  function startKeepAliveHeartbeat() {
+    if (state.keepAliveTimer) return;
+    state.keepAliveTimer = setInterval(() => {
+      if (!state.roomId) return;
+      const now = Date.now();
+      let openCount = 0;
+      state.peers.forEach((slot) => {
+        if (slot.connected && slot.dc && slot.dc.readyState === 'open') {
+          openCount++;
+          safeSendJson(slot.dc, { kind: 'ping', ts: now });
+        }
+      });
+      if (openCount === 0) {
+        pollSignalOnce();
+      }
+    }, 5000);
+  }
+
+  function stopKeepAliveHeartbeat() {
+    if (state.keepAliveTimer) {
+      clearInterval(state.keepAliveTimer);
+      state.keepAliveTimer = null;
+    }
+  }
+
+  function isSystemPipSupported() {
+    const video = el['pip-video'];
+    if (!video) return false;
+    const safariPip =
+      typeof video.webkitSupportsPresentationMode === 'function' &&
+      video.webkitSupportsPresentationMode('picture-in-picture');
+    const stdPip =
+      Boolean(document.pictureInPictureEnabled) &&
+      typeof video.requestPictureInPicture === 'function';
+    return safariPip || stdPip;
+  }
+
+  function isInSystemPip() {
+    const video = el['pip-video'];
+    if (!video) return false;
+    if (document.pictureInPictureElement === video) return true;
+    if (video.webkitPresentationMode === 'picture-in-picture') return true;
+    return false;
+  }
+
+  function drawPipRoundedRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function drawPipCanvasFrame() {
+    const canvas = el['pip-canvas'];
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    const online = getOnlinePeerCount();
+    const totalPeers = state.roomId ? online + 1 : 0;
+    const activeFile = state.messages.find(
+      (m) => m.kind === 'file' && !m.complete && !m.failed
+    );
+
+    const statusColor =
+      state.statusKind === 'connected'
+        ? '#9EE822'
+        : state.statusKind === 'working'
+        ? '#F59E0B'
+        : state.statusKind === 'error'
+        ? '#EF4444'
+        : '#71717A';
+
+    const statusBadge =
+      state.statusKind === 'connected'
+        ? 'LIVE'
+        : state.statusKind === 'working'
+        ? 'SYNCING'
+        : state.statusKind === 'error'
+        ? 'ALERT'
+        : 'STANDBY';
+
+    // Pitch-black background
+    ctx.fillStyle = '#070709';
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle elevated card frame
+    drawPipRoundedRect(ctx, 10, 10, w - 20, h - 20, 14);
+    ctx.fillStyle = '#111116';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Top row: Brand + Status pill
+    ctx.fillStyle = '#9EE822';
+    ctx.beginPath();
+    ctx.arc(28, 34, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '700 13px system-ui, -apple-system, sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText('LANBRIDGE', 40, 34);
+
+    // Status pill
+    ctx.font = '700 10px system-ui, -apple-system, sans-serif';
+    const badgeW = Math.max(58, ctx.measureText(statusBadge).width + 22);
+    drawPipRoundedRect(ctx, w - 24 - badgeW, 23, badgeW, 22, 11);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+    ctx.fill();
+    ctx.fillStyle = statusColor;
+    ctx.beginPath();
+    ctx.arc(w - 24 - badgeW + 10, 34, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#E4E4E7';
+    ctx.textAlign = 'right';
+    ctx.fillText(statusBadge, w - 32, 34);
+
+    // Center: Room ID & Peer Count
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#F4F4F5';
+    ctx.font = '700 20px system-ui, -apple-system, sans-serif';
+    const roomLabel = state.roomId || 'No Active Room';
+    ctx.fillText(roomLabel.length > 18 ? `${roomLabel.slice(0, 17)}…` : roomLabel, 24, 78);
+
+    ctx.fillStyle = '#A1A1AA';
+    ctx.font = '500 13px system-ui, -apple-system, sans-serif';
+    const peerLabel = state.roomId
+      ? `${totalPeers} peer${totalPeers === 1 ? '' : 's'} online · Wi-Fi mesh`
+      : 'Open or join a room to connect';
+    ctx.fillText(peerLabel, 24, 102);
+
+    // Optional file progress bar
+    if (activeFile) {
+      const pct = Math.max(0, Math.min(1, (activeFile.receivedBytes || activeFile.sentBytes || 0) / Math.max(1, activeFile.size || 1)));
+      drawPipRoundedRect(ctx, 24, 118, w - 48, 8, 4);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+      ctx.fill();
+      if (pct > 0) {
+        drawPipRoundedRect(ctx, 24, 118, Math.max(8, (w - 48) * pct), 8, 4);
+        ctx.fillStyle = '#9EE822';
+        ctx.fill();
+      }
+      ctx.fillStyle = '#9EE822';
+      ctx.font = '600 10px system-ui, -apple-system, sans-serif';
+      ctx.fillText(`${Math.round(pct * 100)}% transferring`, 24, 136);
+    }
+
+    // Footer: Clock + Keep-alive indicator (ensures changing frames every tick)
+    const nowStr = new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+    ctx.fillStyle = '#71717A';
+    ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(nowStr, 24, h - 26);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = state.prefs.keepAliveAudio && state.keepAliveAudioEl && !state.keepAliveAudioEl.paused
+      ? '#9EE822'
+      : '#A1A1AA';
+    ctx.fillText(
+      state.prefs.keepAliveAudio ? 'KEEP-ALIVE ON' : 'HUD ACTIVE',
+      w - 24,
+      h - 26
+    );
+  }
+
+  function startPipDrawLoop() {
+    drawPipCanvasFrame();
+    if (state.pipDrawTimer) return;
+    state.pipDrawTimer = setInterval(drawPipCanvasFrame, 1000);
+  }
+
+  function stopPipDrawLoop() {
+    if (state.pipDrawTimer) {
+      clearInterval(state.pipDrawTimer);
+      state.pipDrawTimer = null;
+    }
+  }
+
+  function ensurePipStreamReady() {
+    const canvas = el['pip-canvas'];
+    const video = el['pip-video'];
+    if (!canvas || !video) return false;
+
+    startPipDrawLoop();
+
+    if (!state.pipStream && typeof canvas.captureStream === 'function') {
+      try {
+        state.pipStream = canvas.captureStream(4);
+        video.srcObject = state.pipStream;
+      } catch (_err) {
+        return false;
+      }
+    }
+
+    if (video.paused && video.srcObject) {
+      video.play().catch(() => {});
+    }
+    return Boolean(video.srcObject);
+  }
+
+  function syncMiniplayerUi() {
+    const pipActive = isInSystemPip();
+    state.pipActive = pipActive;
+
+    const dock = el['keepalive-miniplayer'];
+    if (dock) {
+      dock.hidden = !state.miniplayerOpen;
+      dock.classList.toggle('is-pip-active', pipActive);
+    }
+
+    if (el['miniplayer-room-label']) {
+      el['miniplayer-room-label'].textContent = state.roomId || 'LanBridge';
+    }
+    if (el['miniplayer-status-label']) {
+      const online = getOnlinePeerCount();
+      if (!state.roomId) {
+        el['miniplayer-status-label'].textContent = 'Standby';
+      } else if (online > 0) {
+        el['miniplayer-status-label'].textContent = `${online + 1} live · ${pipActive ? 'PiP on' : 'Ready'}`;
+      } else {
+        el['miniplayer-status-label'].textContent = pipActive ? 'Syncing · PiP on' : 'Syncing…';
+      }
+    }
+
+    if (el['btn-pip-toggle']) {
+      el['btn-pip-toggle'].textContent = pipActive ? 'Exit PiP' : 'Float';
+    }
+    if (el['btn-header-pip']) {
+      el['btn-header-pip'].classList.toggle('is-active', pipActive || state.miniplayerOpen);
+    }
+    if (el['btn-header-pip-label']) {
+      el['btn-header-pip-label'].textContent = pipActive ? 'PiP On' : 'PiP';
+    }
+    if (el['btn-settings-pip']) {
+      el['btn-settings-pip'].textContent = state.miniplayerOpen
+        ? 'Hide Floating Miniplayer'
+        : 'Open Floating Miniplayer';
+    }
+  }
+
+  function showMiniplayer({ withKeepAlive = true } = {}) {
+    state.miniplayerOpen = true;
+    syncMiniplayerUi();
+    ensurePipStreamReady();
+    if (withKeepAlive) {
+      startKeepAliveHeartbeat();
+      startKeepAliveAudio();
+    }
+    syncMiniplayerUi();
+  }
+
+  async function exitSystemPipIfActive() {
+    const video = el['pip-video'];
+    try {
+      if (document.pictureInPictureElement && typeof document.exitPictureInPicture === 'function') {
+        await document.exitPictureInPicture();
+      } else if (
+        video &&
+        video.webkitPresentationMode === 'picture-in-picture' &&
+        typeof video.webkitSetPresentationMode === 'function'
+      ) {
+        video.webkitSetPresentationMode('inline');
+      }
+    } catch (_err) {
+      // Ignore
+    }
+    state.pipActive = false;
+  }
+
+  async function hideMiniplayer({ forceExitPip = true } = {}) {
+    if (forceExitPip && isInSystemPip()) {
+      await exitSystemPipIfActive();
+    }
+    state.miniplayerOpen = false;
+    if (!isInSystemPip()) {
+      stopKeepAliveAudio();
+      stopKeepAliveHeartbeat();
+      if (!state.roomId) stopPipDrawLoop();
+    }
+    syncMiniplayerUi();
+  }
+
+  async function toggleSystemPip() {
+    const video = el['pip-video'];
+    if (!video) return;
+
+    if (isInSystemPip()) {
+      await exitSystemPipIfActive();
+      syncMiniplayerUi();
+      showToast('Picture-in-Picture closed');
+      return;
+    }
+
+    showMiniplayer({ withKeepAlive: true });
+
+    if (!isSystemPipSupported()) {
+      showToast('Floating miniplayer active (system PiP unavailable in this browser)');
+      return;
+    }
+
+    try {
+      if (video.paused && video.srcObject) {
+        video.play().catch(() => {});
+      }
+      if (
+        typeof video.webkitSetPresentationMode === 'function' &&
+        video.webkitSupportsPresentationMode('picture-in-picture')
+      ) {
+        video.webkitSetPresentationMode('picture-in-picture');
+        state.pipActive = true;
+        syncMiniplayerUi();
+        showToast('Miniplayer floating over apps');
+        return;
+      }
+      if (typeof video.requestPictureInPicture === 'function') {
+        if (video.readyState < 2 && video.srcObject) {
+          await video.play().catch(() => {});
+        }
+        await video.requestPictureInPicture();
+        state.pipActive = true;
+        syncMiniplayerUi();
+        showToast('Miniplayer floating over apps');
+      }
+    } catch (_err) {
+      showToast('Tap Float again once preview starts, or keep miniplayer docked');
+      syncMiniplayerUi();
     }
   }
 
@@ -2044,6 +2480,8 @@
 
     await requestWakeLock();
     startSignalingForRoom(roomId);
+    ensurePipStreamReady();
+    syncMiniplayerUi();
 
     if (options.showRoomScreen !== false) {
       showScreen('sync');
@@ -2131,6 +2569,8 @@
       // Ignore
     }
 
+    await hideMiniplayer({ forceExitPip: true });
+    stopPipDrawLoop();
     syncSelfIdentityUi();
     syncRoomGateAndBanner();
     releaseWakeLock();
@@ -2660,6 +3100,7 @@
     el['sidebar-peer-count'].textContent = `${onlinePeers} peer${onlinePeers === 1 ? '' : 's'} online`;
     el['mobile-roster-count'].textContent = String(onlinePeers);
     syncRoomGateAndBanner();
+    syncMiniplayerUi();
 
     el['btn-channel-all'].classList.toggle('is-selected', state.activeTarget === 'all');
 
@@ -3773,6 +4214,60 @@
         savePreferences();
         renderMessages();
       });
+    }
+    if (el['toggle-keepalive-audio']) {
+      el['toggle-keepalive-audio'].addEventListener('change', (e) => {
+        state.prefs.keepAliveAudio = !!e.target.checked;
+        savePreferences();
+        if (state.prefs.keepAliveAudio && (state.miniplayerOpen || isInSystemPip())) {
+          startKeepAliveAudio();
+        } else {
+          stopKeepAliveAudio();
+        }
+        drawPipCanvasFrame();
+        syncMiniplayerUi();
+      });
+    }
+
+    // Floating Keep-Alive Miniplayer & iPadOS Picture-in-Picture controls
+    if (el['btn-header-pip']) {
+      el['btn-header-pip'].addEventListener('click', () => {
+        toggleSystemPip();
+      });
+    }
+    if (el['btn-pip-toggle']) {
+      el['btn-pip-toggle'].addEventListener('click', () => {
+        toggleSystemPip();
+      });
+    }
+    if (el['btn-miniplayer-close']) {
+      el['btn-miniplayer-close'].addEventListener('click', () => {
+        hideMiniplayer({ forceExitPip: true });
+      });
+    }
+    if (el['btn-settings-pip']) {
+      el['btn-settings-pip'].addEventListener('click', () => {
+        if (state.miniplayerOpen) hideMiniplayer({ forceExitPip: true });
+        else showMiniplayer({ withKeepAlive: true });
+      });
+    }
+    if (el['pip-video']) {
+      const handlePipStateChange = () => {
+        const active = isInSystemPip();
+        state.pipActive = active;
+        if (active) {
+          startKeepAliveHeartbeat();
+          startKeepAliveAudio();
+        } else if (!state.miniplayerOpen) {
+          stopKeepAliveAudio();
+          stopKeepAliveHeartbeat();
+        }
+        drawPipCanvasFrame();
+        syncMiniplayerUi();
+      };
+      el['pip-video'].addEventListener('enterpictureinpicture', handlePipStateChange);
+      el['pip-video'].addEventListener('leavepictureinpicture', handlePipStateChange);
+      el['pip-video'].addEventListener('webkitpresentationmodechanged', handlePipStateChange);
     }
 
     el['btn-close-ios-install'].addEventListener('click', () => {
