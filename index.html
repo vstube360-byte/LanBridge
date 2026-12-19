@@ -120,14 +120,14 @@
             <div class="sidebar-section-head">
               <span>Workspace</span>
             </div>
-            <button type="button" id="nav-devices" class="sidebar-item" data-route="/devices">
+            <button type="button" id="nav-devices" class="sidebar-item" data-route="/people">
               <svg class="sidebar-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
-                <rect x="2" y="4" width="13" height="10" rx="2" />
-                <path d="M8 14v4M5 18h6" stroke-linecap="round" />
-                <rect x="17" y="9" width="5" height="11" rx="1.2" />
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" stroke-linecap="round" stroke-linejoin="round" />
+                <circle cx="9" cy="7" r="4" />
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
               <span class="sidebar-item-info">
-                <span class="sidebar-item-title">Devices</span>
+                <span class="sidebar-item-title">People</span>
               </span>
               <span id="sidebar-online-count" class="meta-line tabular-nums">0</span>
             </button>
@@ -267,10 +267,10 @@
                         Create Room
                       </button>
                       <button type="button" id="btn-empty-pair-qr" class="btn-secondary">
-                        Pair via QR
+                        Add People by QR
                       </button>
                       <button type="button" id="btn-empty-manual" class="btn-ghost">
-                        Manual Connect
+                        Join a Room
                       </button>
                     </div>
                   </div>
@@ -353,63 +353,45 @@
                 </div>
                 <div id="members-list"></div>
                 <button type="button" id="btn-members-add-user" class="btn-secondary btn-sm btn-full">
-                  Add User / Room QR
+                  Add People
                 </button>
               </aside>
             </div>
           </section>
 
-          <!-- ROUTE: /devices (Device Discovery & Pairing) -->
+          <!-- ROUTE: /people (Add People by QR & One-Click Join Room) -->
           <section id="view-devices" class="route-view" hidden>
             <div class="page-container">
               <div class="page-head">
                 <div>
-                  <h1 class="page-title">Devices</h1>
-                  <p class="page-subtitle">Pair over local Wi-Fi using a permanent Room QR, camera scan, or manual code</p>
+                  <h1 class="page-title">People</h1>
+                  <p class="page-subtitle">Add people by QR code or join a room with one tap</p>
                 </div>
-                <div class="inline-row">
-                  <button type="button" id="btn-devices-create-room" class="btn-primary">
-                    New Room
-                  </button>
-                  <button type="button" id="btn-devices-direct-qr" class="btn-secondary">
-                    Offline Direct QR
-                  </button>
-                </div>
+                <button type="button" id="btn-devices-create-room" class="btn-primary">
+                  New Room
+                </button>
               </div>
 
               <div class="devices-grid">
-                <!-- Left Card: Your Permanent Room QR & Identity -->
+                <!-- Add People by QR -->
                 <div class="glass-card">
                   <div>
-                    <h2 class="card-title">Room QR &amp; Share Code</h2>
-                    <p class="card-desc">Every peer is equal—scan once and closing/reopening the app reconnects automatically.</p>
+                    <h2 class="card-title">Add People by QR</h2>
+                    <p class="card-desc">Share your QR code so others can join you, or scan theirs.</p>
                   </div>
 
                   <div id="devices-no-room" class="qr-showcase">
-                    <p class="muted-copy">No active room yet. Create one to generate your permanent QR code.</p>
+                    <p class="muted-copy">No active room yet. Create one to generate your QR code.</p>
                     <button type="button" id="btn-devices-start-empty" class="btn-primary btn-sm">
-                      Create Room Now
+                      Create Room
                     </button>
                   </div>
 
                   <div id="devices-room-qr-wrap" class="qr-showcase" hidden>
                     <div class="qr-frame">
-                      <canvas id="devices-room-qr-canvas" aria-label="Permanent Room QR Code"></canvas>
+                      <canvas id="devices-room-qr-canvas" aria-label="Room QR Code"></canvas>
                     </div>
-                    <p id="devices-room-qr-meta" class="meta-line tabular-nums">Permanent Room QR</p>
-                    <div class="inline-row" style="width:100%">
-                      <input type="text" id="devices-room-code" class="code-box" readonly style="flex:1;min-width:140px;padding:7px 10px" />
-                      <button type="button" id="btn-devices-copy-code" class="btn-secondary btn-sm">Copy</button>
-                      <button type="button" id="btn-devices-save-qr" class="btn-secondary btn-sm">Save PNG</button>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Right Card: Scan QR / Manual Pairing -->
-                <div class="glass-card">
-                  <div>
-                    <h2 class="card-title">Pair a Device</h2>
-                    <p class="card-desc">Scan another device's QR code or paste an <code>LBR1:...</code> room code or <code>LB1:...</code> offline offer.</p>
+                    <p id="devices-room-qr-meta" class="meta-line tabular-nums">Scan to join</p>
                   </div>
 
                   <div class="video-viewport" id="devices-scanner-box" hidden>
@@ -423,55 +405,40 @@
                   </div>
                   <p id="devices-scan-status" class="meta-line" hidden>Camera idle</p>
 
-                  <div class="inline-row">
+                  <div class="people-qr-actions">
                     <button type="button" id="btn-devices-toggle-scan" class="btn-primary btn-sm">
-                      Scan QR Camera
+                      Scan QR
                     </button>
                     <button type="button" id="btn-devices-upload-qr" class="btn-secondary btn-sm">
-                      Upload QR Image
+                      Upload QR
                     </button>
                     <input type="file" id="devices-qr-file-input" accept="image/*" hidden />
                   </div>
 
-                  <hr class="hairline" />
-
-                  <div>
-                    <label class="field-label" for="devices-manual-code">Manual Pairing Code</label>
-                    <textarea id="devices-manual-code" class="code-box" rows="3" placeholder="Paste LBR1:RM-XXXX-XXXX or LB1:..."></textarea>
-                    <div class="inline-row" style="margin-top:8px">
-                      <button type="button" id="btn-devices-apply-code" class="btn-primary btn-sm">
-                        Connect with Code
-                      </button>
-                    </div>
-                  </div>
-
-                  <!-- Inline Answer QR shown only after applying an LB1 offer -->
+                  <!-- Hidden unless an offline LB1: offer QR is scanned -->
                   <div id="devices-answer-wrap" class="qr-showcase" hidden>
-                    <p class="meta-line">Show this Answer QR to the offering peer:</p>
+                    <p class="meta-line">Let the other person scan this Answer QR:</p>
                     <div class="qr-frame">
                       <canvas id="devices-answer-qr-canvas" aria-label="Answer QR Code"></canvas>
                     </div>
-                    <div class="inline-row" style="width:100%">
-                      <textarea id="devices-answer-code" class="code-box" rows="2" readonly style="flex:1"></textarea>
-                      <button type="button" id="btn-devices-copy-answer" class="btn-secondary btn-sm">Copy</button>
-                      <button type="button" id="btn-devices-save-answer" class="btn-secondary btn-sm">Save</button>
-                    </div>
+                    <textarea id="devices-answer-code" class="code-box" rows="2" readonly hidden></textarea>
                   </div>
                 </div>
-              </div>
 
-              <!-- Connected & Nearby Devices List -->
-              <div class="glass-card">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-                  <div>
-                    <h2 class="card-title">Connected &amp; Nearby Devices</h2>
-                    <p id="devices-discovery-meta" class="meta-line">Real-time WebRTC mesh discovery over local Wi-Fi</p>
+                <!-- One-Click Join Room -->
+                <div class="glass-card">
+                  <div class="people-card-head">
+                    <div>
+                      <h2 class="card-title">Join a Room</h2>
+                      <p class="card-desc">Tap Join to enter a room right away.</p>
+                    </div>
+                    <button type="button" id="btn-people-refresh-rooms" class="btn-secondary btn-xs">
+                      Refresh
+                    </button>
                   </div>
-                  <button type="button" id="btn-devices-refresh" class="btn-secondary btn-sm">
-                    Refresh Discovery
-                  </button>
+
+                  <div id="people-rooms-list" class="people-rooms-list"></div>
                 </div>
-                <div id="devices-list" style="display:flex;flex-direction:column;gap:8px"></div>
               </div>
             </div>
           </section>
@@ -792,7 +759,7 @@
                         <div class="kv-row"><dt>Connection State</dt><dd id="settings-connection-summary">Standby</dd></div>
                       </dl>
                       <div class="inline-row">
-                        <button type="button" id="btn-settings-open-devices" class="btn-primary btn-sm">Open Devices &amp; QR</button>
+                        <button type="button" id="btn-settings-open-devices" class="btn-primary btn-sm">Open People &amp; QR</button>
                       </div>
                     </div>
                   </div>
@@ -847,10 +814,10 @@
                 </div>
               </div>
               <h1 class="empty-title">Page not found</h1>
-              <p class="empty-copy">That LanBridge route does not exist. Jump back to Everyone chat or browse your devices.</p>
+              <p class="empty-copy">That LanBridge route does not exist. Jump back to Everyone chat or add people.</p>
               <div class="empty-actions">
                 <button type="button" class="btn-primary" data-route="/">Back to Everyone</button>
-                <button type="button" class="btn-secondary" data-route="/devices">Open Devices</button>
+                <button type="button" class="btn-secondary" data-route="/people">Open People</button>
               </div>
             </div>
           </section>
