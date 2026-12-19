@@ -158,8 +158,8 @@
         <!-- Discord-style Bottom User Panel -->
         <div class="sidebar-user-dock">
           <button type="button" id="btn-self-profile" class="user-dock-profile" title="Edit your profile">
-            <span class="avatar avatar-sm avatar-self">
-              <span id="dock-self-initials">ME</span>
+            <span id="dock-self-avatar" class="avatar avatar-sm avatar-self">
+              <span id="dock-self-initials" class="avatar-initials">ME</span>
               <span class="presence-dot is-online" aria-hidden="true"></span>
             </span>
             <span class="user-dock-meta">
@@ -621,8 +621,15 @@
                   <div class="settings-panel" data-settings-panel="general">
                     <div class="glass-card">
                       <h2 class="card-title">Your Profile</h2>
-                      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
-                        <span id="settings-avatar-preview" class="avatar avatar-lg avatar-self">ME</span>
+                      <div class="settings-profile-layout">
+                        <div class="settings-avatar-col">
+                          <span id="settings-avatar-preview" class="avatar avatar-lg avatar-self">ME</span>
+                          <div class="settings-avatar-actions">
+                            <button type="button" id="btn-settings-upload-avatar" class="btn-secondary btn-xs">Upload Photo</button>
+                            <button type="button" id="btn-settings-remove-avatar" class="btn-ghost btn-xs" hidden>Remove</button>
+                          </div>
+                          <input type="file" id="settings-avatar-input" accept="image/*" hidden />
+                        </div>
                         <div style="flex:1;min-width:200px;display:flex;flex-direction:column;gap:10px">
                           <div>
                             <label class="field-label" for="settings-display-name">Display Name</label>
@@ -657,6 +664,13 @@
                           <span class="pref-desc">Tighter vertical row spacing</span>
                         </span>
                         <input type="checkbox" id="toggle-compact-bubbles" class="toggle-input" />
+                      </label>
+                      <label class="pref-row" for="toggle-auto-pip">
+                        <span>
+                          <span class="pref-title">Auto PiP on tab or app switch</span>
+                          <span class="pref-desc">Keep miniplayer always on display and float automatically when you leave</span>
+                        </span>
+                        <input type="checkbox" id="toggle-auto-pip" class="toggle-input" checked />
                       </label>
                       <label class="pref-row" for="toggle-keepalive-audio">
                         <span>
@@ -974,7 +988,7 @@
       <aside id="keepalive-miniplayer" class="miniplayer-dock" aria-label="Floating connection miniplayer" hidden>
         <canvas id="pip-canvas" width="320" height="180" class="sr-only" aria-hidden="true"></canvas>
         <div class="miniplayer-video-wrap">
-          <video id="pip-video" class="miniplayer-video" playsinline webkit-playsinline muted autoplay></video>
+          <video id="pip-video" class="miniplayer-video" playsinline webkit-playsinline muted autoplay autopictureinpicture></video>
         </div>
         <div class="miniplayer-meta">
           <span id="miniplayer-room-label" class="miniplayer-room">Room</span>

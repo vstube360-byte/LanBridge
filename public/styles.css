@@ -635,8 +635,41 @@ html[data-theme='light'] .avatar-tone-2 { color: #b45309; }
 html[data-theme='light'] .avatar-tone-3 { color: #be123c; }
 html[data-theme='light'] .avatar-tone-4 { color: #0e7490; }
 
+.avatar-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+}
+.avatar-initials {
+  position: relative;
+  z-index: 1;
+}
+.settings-profile-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.settings-avatar-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.settings-avatar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .presence-dot {
   position: absolute;
+  z-index: 2;
   right: -1px;
   bottom: -1px;
   width: 11px;

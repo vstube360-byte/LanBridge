@@ -25,6 +25,7 @@
     NAME: 'lanbridge_display_name',
     USERNAME: 'lanbridge_username',
     STATUS_MSG: 'lanbridge_custom_status',
+    AVATAR: 'lanbridge_avatar',
     PREFS: 'lanbridge_prefs',
     PEER_ID: 'lanbridge_peer_id',
     TONE_INDEX: 'lanbridge_tone_index',
@@ -82,6 +83,7 @@
     selfName: '',
     selfUsername: '',
     selfCustomStatus: 'Online on Wi-Fi',
+    selfAvatar: '',
     selfToneIndex: 0,
     statusText: 'Ready on local device',
     statusKind: 'neutral', // 'neutral' | 'working' | 'connected' | 'error'
@@ -140,7 +142,10 @@
     // Floating Keep-Alive Miniplayer & iPadOS PiP
     miniplayerOpen: false,
     pipActive: false,
+    pipDismissedByUser: false,
+    pipAutoArmed: false,
     pipStream: null,
+    pipAudioCtx: null,
     pipDrawTimer: null,
     keepAliveTimer: null,
     keepAliveAudioEl: null,
@@ -154,6 +159,7 @@
       accent: '#9ee822',
       autoScroll: true,
       compactBubbles: false,
+      autoPip: true,
       keepAliveAudio: true,
       desktopNotifs: false,
       showBadges: true,
@@ -171,7 +177,7 @@
     'btn-toggle-channels-sec','sidebar-channels-body','nav-everyone','nav-everyone-sub','unread-everyone',
     'btn-toggle-dms-sec','btn-sidebar-new-dm','sidebar-dms-body',
     'nav-devices','sidebar-online-count','nav-transfers','sidebar-active-transfers','nav-settings',
-    'btn-self-profile','dock-self-initials','dock-self-name','dock-self-status',
+    'btn-self-profile','dock-self-avatar','dock-self-initials','dock-self-name','dock-self-status',
     'btn-open-notifications','notif-unread-dot','btn-dock-pip',
     'btn-open-sidebar','btn-global-search',
     'view-chat','chat-layout','btn-chat-back-mobile','chat-title','chat-subtitle',
@@ -192,8 +198,8 @@
     'view-transfers','btn-transfers-send','stat-tx-total','stat-tx-active','stat-tx-complete','stat-tx-bytes',
     'transfers-empty','transfers-empty-title','transfers-empty-copy','btn-transfers-empty-cta','transfers-grid',
     'view-search','page-search-input','page-search-results',
-    'view-settings','settings-avatar-preview','settings-display-name','settings-username','settings-custom-status',
-    'toggle-auto-scroll','toggle-compact-bubbles','toggle-keepalive-audio','btn-settings-pip',
+    'view-settings','settings-avatar-preview','btn-settings-upload-avatar','btn-settings-remove-avatar','settings-avatar-input','settings-display-name','settings-username','settings-custom-status',
+    'toggle-auto-scroll','toggle-compact-bubbles','toggle-auto-pip','toggle-keepalive-audio','btn-settings-pip',
     'settings-sw-status','settings-network-status','settings-wakelock-status','btn-settings-offline','btn-settings-install',
     'accent-swatches','input-custom-accent',
     'toggle-notif-desktop','notif-permission-label','toggle-notif-badges','btn-request-notif-perm','settings-muted-list',
@@ -416,6 +422,7 @@
       name: p.name,
       username: p.username || '',
       customStatus: p.customStatus || '',
+      avatar: isSafeAvatarUrl(p.avatar) ? p.avatar : '',
       toneIndex: p.toneIndex || 0,
       lastSeen: p.lastSeen || Date.now(),
     }));
@@ -544,22 +551,124 @@
     return (parts[0][0] + parts[1][0]).toUpperCase();
   }
 
+  function isSafeAvatarUrl(val) {
+    return typeof val === 'string' && /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(val) && val.length < 100000;
+  }
+
+  function processAvatarImageFile(file) {
+    return new Promise((resolve, reject) => {
+      if (!file || !file.type || !file.type.startsWith('image/')) {
+        reject(new Error('Please select an image file'));
+        return;
+      }
+      const img = new Image();
+      const url = URL.createObjectURL(file);
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        const natW = img.naturalWidth || img.width;
+        const natH = img.naturalHeight || img.height;
+        if (!natW || !natH) {
+          reject(new Error('Invalid image dimensions'));
+          return;
+        }
+        const side = Math.min(natW, natH);
+        const sx = Math.floor((natW - side) / 2);
+        const sy = Math.floor((natH - side) / 2);
+        const size = 128;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        if (!isSafeAvatarUrl(dataUrl)) {
+          reject(new Error('Image could not be compressed enough'));
+          return;
+        }
+        resolve(dataUrl);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error('Could not read image file'));
+      };
+      img.src = url;
+    });
+  }
+
+  function renderAvatarContents(container, name, avatarUrl, options = {}) {
+    if (!container) return;
+    const initials = getInitials(name);
+    const safeUrl = isSafeAvatarUrl(avatarUrl) ? avatarUrl : '';
+    const dot = options.preserveDot ? container.querySelector('.presence-dot') : null;
+    if (safeUrl) {
+      let img = container.querySelector('.avatar-img');
+      if (!img) {
+        img = document.createElement('img');
+        img.className = 'avatar-img';
+        img.alt = '';
+        container.insertBefore(img, container.firstChild);
+      }
+      if (img.getAttribute('src') !== safeUrl) img.setAttribute('src', safeUrl);
+      const textEl = container.querySelector('.avatar-initials');
+      if (textEl) {
+        textEl.textContent = initials;
+        textEl.hidden = true;
+      } else {
+        Array.from(container.childNodes).forEach((node) => {
+          if (node.nodeType === Node.TEXT_NODE) node.remove();
+        });
+      }
+    } else {
+      const existingImg = container.querySelector('.avatar-img');
+      if (existingImg) existingImg.remove();
+      const textEl = container.querySelector('.avatar-initials');
+      if (textEl) {
+        textEl.textContent = initials;
+        textEl.hidden = false;
+      } else {
+        const hasOther = Boolean(dot);
+        if (hasOther) {
+          let span = document.createElement('span');
+          span.className = 'avatar-initials';
+          span.textContent = initials;
+          container.insertBefore(span, dot);
+        } else {
+          container.textContent = initials;
+        }
+      }
+    }
+  }
+
+  async function handleAvatarFileSelected(file) {
+    if (!file) return;
+    try {
+      const dataUrl = await processAvatarImageFile(file);
+      saveProfile({ avatar: dataUrl });
+      showToast('Profile picture updated');
+    } catch (err) {
+      showToast(err && err.message ? err.message : 'Could not update profile picture');
+    }
+  }
+
   function initProfile() {
     let name = '';
     let username = '';
     let status = '';
+    let avatar = '';
     try {
       name = localStorage.getItem(STORAGE_KEYS.NAME) || '';
       username = localStorage.getItem(STORAGE_KEYS.USERNAME) || '';
       status = localStorage.getItem(STORAGE_KEYS.STATUS_MSG) || '';
+      avatar = localStorage.getItem(STORAGE_KEYS.AVATAR) || '';
     } catch (_err) {}
     state.selfName = name.trim() || defaultDeviceName();
     state.selfUsername = sanitizeUsername(username) || sanitizeUsername(state.selfName) || state.selfId.slice(2, 8);
     state.selfCustomStatus = status.trim() || 'Online on Wi-Fi';
+    state.selfAvatar = isSafeAvatarUrl(avatar) ? avatar : '';
     syncSelfIdentityUi();
   }
 
-  function saveProfile({ name, username, customStatus }) {
+  function saveProfile({ name, username, customStatus, avatar }) {
     if (typeof name === 'string') {
       state.selfName = name.trim() || defaultDeviceName();
       try { localStorage.setItem(STORAGE_KEYS.NAME, name); } catch (_err) {}
@@ -572,7 +681,15 @@
       state.selfCustomStatus = customStatus.trim() || 'Online on Wi-Fi';
       try { localStorage.setItem(STORAGE_KEYS.STATUS_MSG, state.selfCustomStatus); } catch (_err) {}
     }
+    if (avatar !== undefined) {
+      state.selfAvatar = isSafeAvatarUrl(avatar) ? avatar : '';
+      try {
+        if (state.selfAvatar) localStorage.setItem(STORAGE_KEYS.AVATAR, state.selfAvatar);
+        else localStorage.removeItem(STORAGE_KEYS.AVATAR);
+      } catch (_err) {}
+    }
     syncSelfIdentityUi();
+    renderMessages();
     broadcastProfileUpdate();
   }
 
@@ -583,6 +700,7 @@
       name: state.selfName,
       username: state.selfUsername,
       customStatus: state.selfCustomStatus,
+      avatar: state.selfAvatar,
       toneIndex: state.selfToneIndex,
     };
     state.peers.forEach((slot) => {
@@ -601,6 +719,7 @@
         if (typeof parsed.accent === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.accent)) state.prefs.accent = parsed.accent;
         if (typeof parsed.autoScroll === 'boolean') state.prefs.autoScroll = parsed.autoScroll;
         if (typeof parsed.compactBubbles === 'boolean') state.prefs.compactBubbles = parsed.compactBubbles;
+        if (typeof parsed.autoPip === 'boolean') state.prefs.autoPip = parsed.autoPip;
         if (typeof parsed.keepAliveAudio === 'boolean') state.prefs.keepAliveAudio = parsed.keepAliveAudio;
         if (typeof parsed.desktopNotifs === 'boolean') state.prefs.desktopNotifs = parsed.desktopNotifs;
         if (typeof parsed.showBadges === 'boolean') state.prefs.showBadges = parsed.showBadges;
@@ -610,6 +729,7 @@
 
     if (el['toggle-auto-scroll']) el['toggle-auto-scroll'].checked = state.prefs.autoScroll;
     if (el['toggle-compact-bubbles']) el['toggle-compact-bubbles'].checked = state.prefs.compactBubbles;
+    if (el['toggle-auto-pip']) el['toggle-auto-pip'].checked = state.prefs.autoPip;
     if (el['toggle-keepalive-audio']) el['toggle-keepalive-audio'].checked = state.prefs.keepAliveAudio;
     if (el['toggle-notif-desktop']) el['toggle-notif-desktop'].checked = state.prefs.desktopNotifs;
     if (el['toggle-notif-badges']) el['toggle-notif-badges'].checked = state.prefs.showBadges;
@@ -647,11 +767,11 @@
   }
 
   function syncSelfIdentityUi() {
-    const initials = getInitials(state.selfName);
-    if (el['dock-self-initials']) el['dock-self-initials'].textContent = initials;
+    renderAvatarContents(el['dock-self-avatar'], state.selfName, state.selfAvatar, { preserveDot: true });
     if (el['dock-self-name']) el['dock-self-name'].textContent = state.selfName;
     if (el['dock-self-status']) el['dock-self-status'].textContent = state.selfCustomStatus || 'Online on Wi-Fi';
-    if (el['settings-avatar-preview']) el['settings-avatar-preview'].textContent = initials;
+    renderAvatarContents(el['settings-avatar-preview'], state.selfName, state.selfAvatar);
+    if (el['btn-settings-remove-avatar']) el['btn-settings-remove-avatar'].hidden = !state.selfAvatar;
     if (el['settings-display-name'] && document.activeElement !== el['settings-display-name']) {
       el['settings-display-name'].value = state.selfName;
     }
@@ -1131,6 +1251,7 @@
         name: kp.name || 'Peer',
         username: kp.username || '',
         customStatus: kp.customStatus || '',
+        avatar: isSafeAvatarUrl(kp.avatar) ? kp.avatar : '',
         toneIndex: typeof kp.toneIndex === 'number' ? kp.toneIndex : 0,
         connected: false,
         connecting: false,
@@ -1142,11 +1263,13 @@
       const isOnline = Boolean(slot.connected && slot.dc && slot.dc.readyState === 'open');
       const isConnecting = !isOnline && Boolean(slot.pc && (slot.pc.connectionState === 'connecting' || slot.pc.iceConnectionState === 'checking'));
       const existing = map.get(id) || {};
+      const slotAvatar = slot.avatar !== undefined ? (isSafeAvatarUrl(slot.avatar) ? slot.avatar : '') : (existing.avatar || '');
       map.set(id, {
         id,
         name: slot.name || existing.name || 'Peer',
         username: slot.username || existing.username || '',
         customStatus: slot.customStatus || existing.customStatus || '',
+        avatar: slotAvatar,
         toneIndex: typeof slot.toneIndex === 'number' ? slot.toneIndex : (existing.toneIndex || 0),
         connected: isOnline,
         connecting: isConnecting,
@@ -1214,10 +1337,10 @@
 
         const av = document.createElement('span');
         av.className = `avatar avatar-sm avatar-tone-${Math.abs(peer.toneIndex) % 5}`;
-        av.textContent = getInitials(peer.name);
         const dot = document.createElement('span');
         dot.className = `presence-dot ${peer.connected ? 'is-online' : peer.connecting ? 'is-connecting' : ''}`;
         av.appendChild(dot);
+        renderAvatarContents(av, peer.name, peer.avatar, { preserveDot: true });
 
         const info = document.createElement('span');
         info.className = 'sidebar-item-info';
@@ -1262,6 +1385,7 @@
       name: state.selfName,
       username: state.selfUsername,
       customStatus: state.selfCustomStatus,
+      avatar: state.selfAvatar,
       toneIndex: state.selfToneIndex,
       connected: true,
       isSelf: true,
@@ -1287,10 +1411,10 @@
 
         const av = document.createElement('span');
         av.className = `avatar avatar-sm ${m.isSelf ? 'avatar-self' : `avatar-tone-${Math.abs(m.toneIndex) % 5}`}`;
-        av.textContent = getInitials(m.name);
         const dot = document.createElement('span');
         dot.className = `presence-dot ${m.connected ? 'is-online' : m.connecting ? 'is-connecting' : ''}`;
         av.appendChild(dot);
+        renderAvatarContents(av, m.name, m.avatar, { preserveDot: true });
 
         const info = document.createElement('span');
         info.className = 'member-info';
@@ -1346,10 +1470,10 @@
 
     const av = document.createElement('span');
     av.className = `avatar avatar-lg ${person.isSelf ? 'avatar-self' : `avatar-tone-${Math.abs(person.toneIndex || 0) % 5}`}`;
-    av.textContent = getInitials(person.name);
     const dot = document.createElement('span');
     dot.className = `presence-dot ${person.connected ? 'is-online' : ''}`;
     av.appendChild(dot);
+    renderAvatarContents(av, person.name, person.isSelf ? state.selfAvatar : person.avatar, { preserveDot: true });
 
     const meta = document.createElement('div');
     meta.style.minWidth = '0';
@@ -1742,12 +1866,34 @@
 
   function setupWakeLockVisibilityReacquire() {
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') triggerForegroundRecovery();
+      if (document.visibilityState === 'visible') {
+        triggerForegroundRecovery();
+      } else if (document.visibilityState === 'hidden') {
+        attemptAutoEnterPip();
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      attemptAutoEnterPip();
+    });
+    window.addEventListener('blur', () => {
+      // Only trigger when switching away from window/app with autoPip enabled
+      if (state.prefs.autoPip && state.roomId && !state.pipDismissedByUser && !isInSystemPip()) {
+        setTimeout(() => {
+          if (!document.hasFocus()) attemptAutoEnterPip();
+        }, 120);
+      }
     });
     window.addEventListener('focus', triggerForegroundRecovery);
     window.addEventListener('pageshow', (evt) => {
       if (evt.persisted) triggerForegroundRecovery();
     });
+
+    // Arm PiP video + silent audio + MediaSession on the first user interaction
+    const armOnce = () => {
+      armAutoPipMedia();
+    };
+    document.addEventListener('pointerdown', armOnce, { passive: true });
+    document.addEventListener('keydown', armOnce, { passive: true });
   }
 
   // ---------------------------------------------------------------------------
@@ -2181,7 +2327,7 @@
     if (!peerId || peerId === state.selfId) return null;
     let info = state.knownPeers.get(peerId);
     if (!info) {
-      info = { id: peerId, name: name || 'Peer', username: '', customStatus: '', toneIndex: typeof toneIndex === 'number' ? toneIndex : 0, connected: false, lastSeen: Date.now() };
+      info = { id: peerId, name: name || 'Peer', username: '', customStatus: '', avatar: '', toneIndex: typeof toneIndex === 'number' ? toneIndex : 0, connected: false, lastSeen: Date.now() };
       state.knownPeers.set(peerId, info);
       persistRoomState();
     } else {
@@ -2345,6 +2491,7 @@
         name: state.selfName,
         username: state.selfUsername,
         customStatus: state.selfCustomStatus,
+        avatar: state.selfAvatar,
         toneIndex: state.selfToneIndex,
         roomId: state.roomId,
       });
@@ -2382,18 +2529,33 @@
       if (packet.kind === 'pong') { refreshConnectionStatus(); return; }
 
       if (packet.kind === 'peer-hello' || packet.kind === 'profile-update') {
+        if (packet.peerId && packet.peerId !== state.selfId && slot.id !== packet.peerId && slot.id.startsWith('direct-')) {
+          const oldId = slot.id;
+          state.peers.delete(oldId);
+          state.knownPeers.delete(oldId);
+          const stale = state.peers.get(packet.peerId);
+          if (stale && stale !== slot) {
+            try { if (stale.dc) stale.dc.close(); if (stale.pc) stale.pc.close(); } catch (_err) {}
+          }
+          slot.id = packet.peerId;
+          state.peers.set(slot.id, slot);
+        }
         if (packet.name) slot.name = packet.name;
         if (typeof packet.username === 'string') slot.username = packet.username;
         if (typeof packet.customStatus === 'string') slot.customStatus = packet.customStatus;
+        if (typeof packet.avatar === 'string') slot.avatar = isSafeAvatarUrl(packet.avatar) ? packet.avatar : '';
         if (typeof packet.toneIndex === 'number') slot.toneIndex = packet.toneIndex;
         const kp = ensureKnownPeer(slot.id, slot.name, slot.toneIndex);
         if (kp) {
+          kp.connected = Boolean(slot.connected && slot.dc && slot.dc.readyState === 'open');
           if (typeof packet.username === 'string') kp.username = packet.username;
           if (typeof packet.customStatus === 'string') kp.customStatus = packet.customStatus;
+          if (typeof packet.avatar === 'string') kp.avatar = isSafeAvatarUrl(packet.avatar) ? packet.avatar : '';
         }
         persistRoomState();
         renderSidebar();
         renderMembersPanel();
+        renderMessages();
         updateConversationHeader();
         if (state.route.view === 'devices') renderDevicesView();
         return;
@@ -2532,7 +2694,8 @@
         if (p && p.id && p.id !== state.selfId) {
           state.knownPeers.set(p.id, {
             id: p.id, name: p.name || 'Peer', username: p.username || '',
-            customStatus: p.customStatus || '', toneIndex: typeof p.toneIndex === 'number' ? p.toneIndex : 0,
+            customStatus: p.customStatus || '', avatar: isSafeAvatarUrl(p.avatar) ? p.avatar : '',
+            toneIndex: typeof p.toneIndex === 'number' ? p.toneIndex : 0,
             connected: false, lastSeen: p.lastSeen || 0,
           });
         }
@@ -2572,7 +2735,12 @@
 
     await requestWakeLock();
     startSignalingForRoom(roomId);
+    if (state.prefs.autoPip && !state.pipDismissedByUser) {
+      state.miniplayerOpen = true;
+      startKeepAliveHeartbeat();
+    }
     ensurePipStreamReady();
+    registerAutoPipMediaSession();
     syncMiniplayerUi();
 
     if (options.navigateTo) navigate(options.navigateTo);
@@ -2642,6 +2810,15 @@
   // ---------------------------------------------------------------------------
   function renderDevicesView() {
     if (!el['devices-list']) return;
+    if (el['devices-discovery-meta']) {
+      if (state.serverSignalingAvailable === true) {
+        el['devices-discovery-meta'].textContent = 'Local Wi-Fi server active · Static Room QR (LBR1:) auto-reconnects without rescanning';
+      } else if (state.serverSignalingAvailable === false) {
+        el['devices-discovery-meta'].textContent = 'Serverless offline mode · Reconnect closed rooms with Offline Direct QR (LB1:)';
+      } else {
+        el['devices-discovery-meta'].textContent = 'Checking local Wi-Fi signaling status...';
+      }
+    }
     if (state.roomId) {
       el['devices-no-room'].hidden = true;
       el['devices-room-qr-wrap'].hidden = false;
@@ -2672,10 +2849,10 @@
 
       const av = document.createElement('span');
       av.className = `avatar avatar-tone-${Math.abs(peer.toneIndex) % 5}`;
-      av.textContent = getInitials(peer.name);
       const dot = document.createElement('span');
       dot.className = `presence-dot ${peer.connected ? 'is-online' : peer.connecting ? 'is-connecting' : ''}`;
       av.appendChild(dot);
+      renderAvatarContents(av, peer.name, peer.avatar, { preserveDot: true });
 
       const info = document.createElement('div');
       info.className = 'device-row-info';
@@ -3019,11 +3196,13 @@
       avBtn.type = 'button';
       avBtn.className = `msg-avatar-btn avatar ${msg.direction === 'out' ? 'avatar-self' : `avatar-tone-${Math.abs(msg.toneIndex || 0) % 5}`}`;
       const authorName = msg.direction === 'out' ? state.selfName : (msg.fromName || 'Peer');
-      avBtn.textContent = getInitials(authorName);
+      const peerMatch = msg.direction === 'out' ? null : getEffectiveRoster().find((p) => p.id === msg.fromId);
+      const authorAvatar = msg.direction === 'out' ? state.selfAvatar : (peerMatch ? peerMatch.avatar : '');
+      renderAvatarContents(avBtn, authorName, authorAvatar);
       avBtn.addEventListener('click', (e) => {
         const targetPerson = msg.direction === 'out'
-          ? { id: state.selfId, name: state.selfName, username: state.selfUsername, customStatus: state.selfCustomStatus, toneIndex: state.selfToneIndex, connected: true, isSelf: true }
-          : (getEffectiveRoster().find((p) => p.id === msg.fromId) || { id: msg.fromId, name: authorName, toneIndex: msg.toneIndex || 0, connected: false });
+          ? { id: state.selfId, name: state.selfName, username: state.selfUsername, customStatus: state.selfCustomStatus, avatar: state.selfAvatar, toneIndex: state.selfToneIndex, connected: true, isSelf: true }
+          : (peerMatch || { id: msg.fromId, name: authorName, avatar: '', toneIndex: msg.toneIndex || 0, connected: false });
         openProfilePopover(targetPerson, e.currentTarget);
       });
       row.appendChild(avBtn);
@@ -3746,13 +3925,109 @@
     if (state.pipDrawTimer) { clearInterval(state.pipDrawTimer); state.pipDrawTimer = null; }
   }
 
+  function attachSilentAudioTrackIfPossible(stream) {
+    if (!stream || !state.prefs.keepAliveAudio) return;
+    if (stream.getAudioTracks && stream.getAudioTracks().length > 0) return;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    try {
+      const ctx = state.pipAudioCtx || new AudioCtx();
+      state.pipAudioCtx = ctx;
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      const dest = ctx.createMediaStreamDestination();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.value = 100;
+      gain.gain.value = 0.00001; // Effectively silent; keeps WebKit media session active
+      osc.connect(gain);
+      gain.connect(dest);
+      osc.start();
+      const track = dest.stream.getAudioTracks()[0];
+      if (track) stream.addTrack(track);
+    } catch (_err) {}
+  }
+
+  function registerAutoPipMediaSession() {
+    if (!('mediaSession' in navigator)) return;
+    try {
+      if (typeof MediaMetadata !== 'undefined') {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: state.roomId ? `LanBridge · ${state.roomId}` : 'LanBridge Live',
+          artist: `${getOnlinePeerCount() + 1} peers connected`,
+          album: 'Local Wi-Fi Mesh',
+        });
+      }
+      navigator.mediaSession.setActionHandler('enterpictureinpicture', () => {
+        attemptAutoEnterPip();
+      });
+      navigator.mediaSession.setActionHandler('play', () => {
+        startKeepAliveAudio();
+        const v = el['pip-video'];
+        if (v && v.paused && v.srcObject) v.play().catch(() => {});
+      });
+      navigator.mediaSession.setActionHandler('pause', () => {
+        // Keep session alive unless user explicitly dismisses miniplayer
+        if (state.prefs.autoPip && state.roomId && !state.pipDismissedByUser) {
+          startKeepAliveAudio();
+        }
+      });
+    } catch (_err) {}
+  }
+
+  function armAutoPipMedia() {
+    if (!state.prefs.autoPip || state.pipDismissedByUser) return;
+    if (!state.roomId && !state.miniplayerOpen) return;
+    if (state.roomId) state.miniplayerOpen = true;
+    ensurePipStreamReady();
+    if (state.pipStream) attachSilentAudioTrackIfPossible(state.pipStream);
+    if (state.pipAudioCtx && state.pipAudioCtx.state === 'suspended') {
+      state.pipAudioCtx.resume().catch(() => {});
+    }
+    startKeepAliveAudio();
+    startKeepAliveHeartbeat();
+    registerAutoPipMediaSession();
+    state.pipAutoArmed = true;
+    syncMiniplayerUi();
+  }
+
+  function attemptAutoEnterPip() {
+    if (!state.prefs.autoPip || state.pipDismissedByUser) return;
+    if (!state.roomId && !state.miniplayerOpen) return;
+    const v = el['pip-video'];
+    if (!v || isInSystemPip()) return;
+    state.miniplayerOpen = true;
+    ensurePipStreamReady();
+    syncMiniplayerUi();
+    if (!isSystemPipSupported()) return;
+    try {
+      if (v.paused && v.srcObject) v.play().catch(() => {});
+      if (typeof v.webkitSetPresentationMode === 'function' && v.webkitSupportsPresentationMode('picture-in-picture')) {
+        v.webkitSetPresentationMode('picture-in-picture');
+        state.pipActive = true;
+        syncMiniplayerUi();
+        return;
+      }
+      if (typeof v.requestPictureInPicture === 'function' && v.readyState >= 2) {
+        v.requestPictureInPicture()
+          .then(() => { state.pipActive = true; syncMiniplayerUi(); })
+          .catch(() => {});
+      }
+    } catch (_err) {}
+  }
+
   function ensurePipStreamReady() {
     const c = el['pip-canvas'];
     const v = el['pip-video'];
     if (!c || !v) return false;
     startPipDrawLoop();
     if (!state.pipStream && typeof c.captureStream === 'function') {
-      try { state.pipStream = c.captureStream(4); v.srcObject = state.pipStream; } catch (_err) { return false; }
+      try {
+        state.pipStream = c.captureStream(4);
+        attachSilentAudioTrackIfPossible(state.pipStream);
+        v.srcObject = state.pipStream;
+        v.disablePictureInPicture = false;
+        v.setAttribute('autopictureinpicture', '');
+      } catch (_err) { return false; }
     }
     if (v.paused && v.srcObject) v.play().catch(() => {});
     return Boolean(v.srcObject);
@@ -3765,7 +4040,10 @@
     if (el['miniplayer-room-label']) el['miniplayer-room-label'].textContent = state.roomId || 'LanBridge';
     if (el['miniplayer-status-label']) {
       const online = getOnlinePeerCount();
-      el['miniplayer-status-label'].textContent = !state.roomId ? 'Standby' : online > 0 ? `${online + 1} live` : 'Syncing...';
+      if (!state.roomId) el['miniplayer-status-label'].textContent = 'Standby';
+      else if (active) el['miniplayer-status-label'].textContent = `${online + 1} live · PiP on`;
+      else if (state.prefs.autoPip) el['miniplayer-status-label'].textContent = `${online + 1} live · Auto-PiP`;
+      else el['miniplayer-status-label'].textContent = `${online + 1} live`;
     }
     if (el['btn-pip-toggle']) el['btn-pip-toggle'].textContent = active ? 'Exit PiP' : 'Float';
     if (el['btn-dock-pip']) el['btn-dock-pip'].classList.toggle('is-active', active || state.miniplayerOpen);
@@ -3773,10 +4051,13 @@
   }
 
   function showMiniplayer() {
+    state.pipDismissedByUser = false;
     state.miniplayerOpen = true;
     ensurePipStreamReady();
+    if (state.pipStream) attachSilentAudioTrackIfPossible(state.pipStream);
     startKeepAliveHeartbeat();
     startKeepAliveAudio();
+    registerAutoPipMediaSession();
     syncMiniplayerUi();
   }
 
@@ -3789,7 +4070,8 @@
     state.pipActive = false;
   }
 
-  async function hideMiniplayer({ forceExitPip = true } = {}) {
+  async function hideMiniplayer({ forceExitPip = true, userDismissed = false } = {}) {
+    if (userDismissed) state.pipDismissedByUser = true;
     if (forceExitPip && isInSystemPip()) await exitSystemPipIfActive();
     state.miniplayerOpen = false;
     if (!isInSystemPip()) {
@@ -4133,11 +4415,32 @@
     document.querySelectorAll('[data-settings-cat]').forEach((btn) => {
       btn.addEventListener('click', () => navigate(`/settings/${btn.getAttribute('data-settings-cat')}`));
     });
+    el['btn-settings-upload-avatar'].addEventListener('click', () => el['settings-avatar-input'].click());
+    el['settings-avatar-input'].addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) handleAvatarFileSelected(file);
+      e.target.value = '';
+    });
+    el['btn-settings-remove-avatar'].addEventListener('click', () => {
+      saveProfile({ avatar: '' });
+      showToast('Profile picture removed');
+    });
     el['settings-display-name'].addEventListener('input', (e) => saveProfile({ name: e.target.value }));
     el['settings-username'].addEventListener('input', (e) => saveProfile({ username: e.target.value }));
     el['settings-custom-status'].addEventListener('input', (e) => saveProfile({ customStatus: e.target.value }));
     el['toggle-auto-scroll'].addEventListener('change', (e) => { state.prefs.autoScroll = !!e.target.checked; savePreferences(); });
     el['toggle-compact-bubbles'].addEventListener('change', (e) => { state.prefs.compactBubbles = !!e.target.checked; savePreferences(); renderMessages(); });
+    if (el['toggle-auto-pip']) {
+      el['toggle-auto-pip'].addEventListener('change', (e) => {
+        state.prefs.autoPip = !!e.target.checked;
+        savePreferences();
+        if (state.prefs.autoPip) {
+          state.pipDismissedByUser = false;
+          if (state.roomId) showMiniplayer();
+        }
+        syncMiniplayerUi();
+      });
+    }
     el['toggle-keepalive-audio'].addEventListener('change', (e) => {
       state.prefs.keepAliveAudio = !!e.target.checked;
       savePreferences();
@@ -4145,7 +4448,10 @@
       else stopKeepAliveAudio();
       drawPipCanvasFrame();
     });
-    el['btn-settings-pip'].addEventListener('click', () => { if (state.miniplayerOpen) hideMiniplayer({ forceExitPip: true }); else showMiniplayer(); });
+    el['btn-settings-pip'].addEventListener('click', () => {
+      if (state.miniplayerOpen) hideMiniplayer({ forceExitPip: true, userDismissed: true });
+      else showMiniplayer();
+    });
     el['btn-settings-offline'].addEventListener('click', warmOfflinePwaCache);
     el['btn-settings-open-devices'].addEventListener('click', () => navigate('/devices'));
     el['btn-settings-clear'].addEventListener('click', async () => {
