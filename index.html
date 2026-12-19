@@ -56,13 +56,13 @@
           </button>
         </div>
 
-        <!-- Compact Room State Switcher -->
-        <button type="button" id="sidebar-room-card" class="sidebar-room-pill" data-route="/devices" title="Manage room and pairing">
+        <!-- Direct P2P Status Pill -->
+        <button type="button" id="sidebar-room-card" class="sidebar-room-pill" data-route="/people" title="Add people by WebRTC QR">
           <span class="sidebar-room-info">
-            <span id="sidebar-room-name" class="sidebar-room-name">No Room Open</span>
+            <span id="sidebar-room-name" class="sidebar-room-name">Direct P2P</span>
             <span class="sidebar-room-sub">
               <span id="sidebar-room-dot" class="room-status-dot" aria-hidden="true"></span>
-              <span id="sidebar-room-status">Tap to pair devices</span>
+              <span id="sidebar-room-status">Tap to add people</span>
             </span>
           </span>
           <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -258,19 +258,13 @@
                         </svg>
                       </div>
                     </div>
-                    <h2 id="chat-empty-title" class="empty-title">Start your local Wi-Fi room</h2>
+                    <h2 id="chat-empty-title" class="empty-title">Connect with people nearby</h2>
                     <p id="chat-empty-copy" class="empty-copy">
-                      Create an equal-peer room with a permanent QR code, or connect to an existing device over LAN. Messages and files persist locally on your device.
+                      Scan WebRTC QR codes to connect directly over local Wi-Fi. Messages and files stay on your devices.
                     </p>
                     <div id="chat-empty-actions" class="empty-actions">
-                      <button type="button" id="btn-empty-create-room" class="btn-primary">
-                        Create Room
-                      </button>
-                      <button type="button" id="btn-empty-pair-qr" class="btn-secondary">
+                      <button type="button" id="btn-empty-pair-qr" class="btn-primary">
                         Add People by QR
-                      </button>
-                      <button type="button" id="btn-empty-manual" class="btn-ghost">
-                        Join a Room
                       </button>
                     </div>
                   </div>
@@ -359,39 +353,63 @@
             </div>
           </section>
 
-          <!-- ROUTE: /people (Add People by QR & One-Click Join Room) -->
+          <!-- ROUTE: /people (Direct WebRTC QR Pairing) -->
           <section id="view-devices" class="route-view" hidden>
             <div class="page-container">
               <div class="page-head">
                 <div>
                   <h1 class="page-title">People</h1>
-                  <p class="page-subtitle">Add people by QR code or join a room with one tap</p>
+                  <p class="page-subtitle">Connect directly over local Wi-Fi by scanning WebRTC QR codes</p>
                 </div>
-                <button type="button" id="btn-devices-create-room" class="btn-primary">
-                  New Room
-                </button>
               </div>
 
               <div class="devices-grid">
-                <!-- Add People by QR -->
+                <!-- Card 1: Create Offer QR & Scan Answer QR -->
                 <div class="glass-card">
                   <div>
-                    <h2 class="card-title">Add People by QR</h2>
-                    <p class="card-desc">Share your QR code so others can join you, or scan theirs.</p>
+                    <h2 class="card-title">Share My QR</h2>
+                    <p class="card-desc">1. Generate your WebRTC QR for the other person to scan. 2. Then scan their Answer QR back.</p>
                   </div>
 
-                  <div id="devices-no-room" class="qr-showcase">
-                    <p class="muted-copy">No active room yet. Create one to generate your QR code.</p>
-                    <button type="button" id="btn-devices-start-empty" class="btn-primary btn-sm">
-                      Create Room
+                  <div id="people-offer-idle" class="qr-showcase">
+                    <p class="muted-copy">Ready to start a direct peer-to-peer connection.</p>
+                    <button type="button" id="btn-people-show-qr" class="btn-primary btn-sm">
+                      Show My QR
                     </button>
                   </div>
 
-                  <div id="devices-room-qr-wrap" class="qr-showcase" hidden>
+                  <div id="people-offer-loading" class="qr-showcase" hidden>
+                    <p class="muted-copy">Generating WebRTC QR code...</p>
+                  </div>
+
+                  <div id="people-offer-ready" class="qr-showcase" hidden>
                     <div class="qr-frame">
-                      <canvas id="devices-room-qr-canvas" aria-label="Room QR Code"></canvas>
+                      <canvas id="people-offer-qr-canvas" aria-label="WebRTC Offer QR Code"></canvas>
                     </div>
-                    <p id="devices-room-qr-meta" class="meta-line tabular-nums">Scan to join</p>
+                    <p id="people-offer-meta" class="meta-line tabular-nums">Have the other person scan this QR</p>
+                    <p id="people-offer-ice-warning" class="meta-line" style="color:var(--status-warn)" hidden>
+                      Only mDNS .local candidates found. Allow camera permission on both devices if connection stalls.
+                    </p>
+                    <div class="people-qr-actions">
+                      <button type="button" id="btn-people-scan-answer" class="btn-primary btn-sm">
+                        Scan Answer QR
+                      </button>
+                      <button type="button" id="btn-people-upload-answer" class="btn-secondary btn-sm">
+                        Upload Answer
+                      </button>
+                      <button type="button" id="btn-people-regen-qr" class="btn-ghost btn-sm">
+                        New QR
+                      </button>
+                      <input type="file" id="people-answer-file-input" accept="image/*" hidden />
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Card 2: Scan Offer QR & Show Answer QR -->
+                <div class="glass-card">
+                  <div>
+                    <h2 class="card-title">Scan a QR</h2>
+                    <p class="card-desc">Scan someone's WebRTC QR code to connect directly and generate your Answer QR.</p>
                   </div>
 
                   <div class="video-viewport" id="devices-scanner-box" hidden>
@@ -415,30 +433,24 @@
                     <input type="file" id="devices-qr-file-input" accept="image/*" hidden />
                   </div>
 
-                  <!-- Hidden unless an offline LB1: offer QR is scanned -->
+                  <!-- Answer QR shown after scanning an Offer QR -->
                   <div id="devices-answer-wrap" class="qr-showcase" hidden>
-                    <p class="meta-line">Let the other person scan this Answer QR:</p>
+                    <p class="meta-line">Have the other person scan this Answer QR:</p>
                     <div class="qr-frame">
-                      <canvas id="devices-answer-qr-canvas" aria-label="Answer QR Code"></canvas>
+                      <canvas id="devices-answer-qr-canvas" aria-label="WebRTC Answer QR Code"></canvas>
                     </div>
                     <textarea id="devices-answer-code" class="code-box" rows="2" readonly hidden></textarea>
                   </div>
                 </div>
+              </div>
 
-                <!-- One-Click Join Room -->
-                <div class="glass-card">
-                  <div class="people-card-head">
-                    <div>
-                      <h2 class="card-title">Join a Room</h2>
-                      <p class="card-desc">Tap Join to enter a room right away.</p>
-                    </div>
-                    <button type="button" id="btn-people-refresh-rooms" class="btn-secondary btn-xs">
-                      Refresh
-                    </button>
-                  </div>
-
-                  <div id="people-rooms-list" class="people-rooms-list"></div>
+              <!-- Connected & Saved People -->
+              <div class="glass-card">
+                <div>
+                  <h2 class="card-title">Connected People</h2>
+                  <p class="card-desc">Direct WebRTC connections on this device.</p>
                 </div>
+                <div id="people-rooms-list" class="people-rooms-list"></div>
               </div>
             </div>
           </section>
@@ -755,7 +767,7 @@
                       <h2 class="card-title">Local Device &amp; Connection</h2>
                       <dl class="kv-list">
                         <div class="kv-row"><dt>Peer ID</dt><dd id="settings-peer-id" class="tabular-nums">—</dd></div>
-                        <div class="kv-row"><dt>Active Room</dt><dd id="settings-role-summary">None</dd></div>
+                        <div class="kv-row"><dt>Connection Mode</dt><dd id="settings-role-summary">Direct WebRTC P2P</dd></div>
                         <div class="kv-row"><dt>Connection State</dt><dd id="settings-connection-summary">Standby</dd></div>
                       </dl>
                       <div class="inline-row">
@@ -773,11 +785,11 @@
                       </p>
                       <dl class="kv-list">
                         <div class="kv-row"><dt>Local Storage Estimate</dt><dd id="settings-storage-estimate" class="tabular-nums">Calculating...</dd></div>
-                        <div class="kv-row"><dt>Saved Room Messages</dt><dd id="settings-msg-count" class="tabular-nums">0</dd></div>
+                        <div class="kv-row"><dt>Saved Messages</dt><dd id="settings-msg-count" class="tabular-nums">0</dd></div>
                       </dl>
                       <div class="inline-row">
                         <button type="button" id="btn-settings-clear" class="btn-secondary btn-sm">Clear Saved Messages</button>
-                        <button type="button" id="btn-settings-leave" class="btn-danger btn-sm">Leave &amp; Forget Room</button>
+                        <button type="button" id="btn-settings-leave" class="btn-danger btn-sm">Disconnect &amp; Clear Peers</button>
                       </div>
                     </div>
                   </div>
@@ -958,7 +970,7 @@
           <video id="pip-video" class="miniplayer-video" playsinline webkit-playsinline muted autoplay autopictureinpicture></video>
         </div>
         <div class="miniplayer-meta">
-          <span id="miniplayer-room-label" class="miniplayer-room">Room</span>
+          <span id="miniplayer-room-label" class="miniplayer-room">Direct P2P</span>
           <span id="miniplayer-status-label" class="miniplayer-status tabular-nums">Standby</span>
         </div>
         <div class="miniplayer-actions">

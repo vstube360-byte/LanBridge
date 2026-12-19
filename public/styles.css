@@ -1991,6 +1991,12 @@ html[data-theme='light'] .avatar-tone-4 { color: #0e7490; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.people-room-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
 .people-joined-badge {
   font-size: 11.5px;
   font-weight: 700;

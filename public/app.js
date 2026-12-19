@@ -19,7 +19,7 @@
   // ---------------------------------------------------------------------------
   const DATA_CHANNEL_NAME = 'local-sync';
   const PAYLOAD_PREFIX = 'LB1:';
-  const ROOM_PREFIX = 'LBR1:';
+  const DEFAULT_LOCAL_STORE_ID = 'direct-local';
 
   const STORAGE_KEYS = {
     NAME: 'lanbridge_display_name',
@@ -183,17 +183,18 @@
     'view-chat','chat-layout','btn-chat-back-mobile','chat-title','chat-subtitle',
     'btn-filter-all','btn-filter-files','btn-mute-convo','btn-toggle-members',
     'chat-feed-wrap','chat-empty-state','chat-empty-title','chat-empty-copy','chat-empty-actions',
-    'btn-empty-create-room','btn-empty-pair-qr','btn-empty-manual','chat-messages','drag-overlay',
+    'btn-empty-pair-qr','chat-messages','drag-overlay',
     'composer-shell','reply-banner','reply-banner-author','reply-banner-snippet','btn-cancel-reply',
     'btn-attach-file','chat-file-input','composer-input','btn-emoji-picker','btn-send-msg',
     'members-panel','btn-close-members-mobile','members-list','btn-members-add-user',
-    'view-devices','btn-devices-create-room',
-    'devices-no-room','btn-devices-start-empty','devices-room-qr-wrap','devices-room-qr-canvas',
-    'devices-room-qr-meta',
+    'view-devices',
+    'people-offer-idle','btn-people-show-qr','people-offer-loading','people-offer-ready',
+    'people-offer-qr-canvas','people-offer-meta','people-offer-ice-warning',
+    'btn-people-scan-answer','btn-people-upload-answer','btn-people-regen-qr','people-answer-file-input',
     'devices-scanner-box','devices-scan-video','devices-scan-status',
     'btn-devices-toggle-scan','btn-devices-upload-qr','devices-qr-file-input',
     'devices-answer-wrap','devices-answer-qr-canvas','devices-answer-code',
-    'btn-people-refresh-rooms','people-rooms-list',
+    'people-rooms-list',
     'view-transfers','btn-transfers-send','stat-tx-total','stat-tx-active','stat-tx-complete','stat-tx-bytes',
     'transfers-empty','transfers-empty-title','transfers-empty-copy','btn-transfers-empty-cta','transfers-grid',
     'view-search','page-search-input','page-search-results',
@@ -795,8 +796,8 @@
       el['settings-custom-status'].value = state.selfCustomStatus;
     }
     if (el['settings-peer-id']) el['settings-peer-id'].textContent = state.selfId;
-    if (el['settings-role-summary']) el['settings-role-summary'].textContent = state.roomId || 'None';
-    if (el['sidebar-room-name']) el['sidebar-room-name'].textContent = state.roomId || 'No Room Open';
+    if (el['settings-role-summary']) el['settings-role-summary'].textContent = 'Direct WebRTC P2P';
+    if (el['sidebar-room-name']) el['sidebar-room-name'].textContent = 'Direct P2P';
     renderMembersPanel();
   }
 
@@ -1146,7 +1147,8 @@
       el['sidebar-room-dot'].className = `room-status-dot ${kind === 'connected' ? 'is-online' : kind === 'working' ? 'is-working' : kind === 'error' ? 'is-error' : ''}`;
     }
     if (el['sidebar-room-status']) {
-      el['sidebar-room-status'].textContent = state.roomId ? text : 'Tap to pair devices';
+      const online = getOnlinePeerCount();
+      el['sidebar-room-status'].textContent = online > 0 ? `${online} connected` : 'Tap to add people';
     }
     if (el['settings-connection-summary']) el['settings-connection-summary'].textContent = text;
     syncMiniplayerUi();
@@ -1958,7 +1960,7 @@
 
   function decodeSignalPayload(rawText) {
     const trimmed = (rawText || '').trim();
-    if (!trimmed.startsWith(PAYLOAD_PREFIX)) throw new Error('Invalid code (must start with LBR1: or LB1:)');
+    if (!trimmed.startsWith(PAYLOAD_PREFIX)) throw new Error('Invalid WebRTC QR code');
     const rest = trimmed.slice(PAYLOAD_PREFIX.length);
     const mode = rest.slice(0, 2);
     const b64 = rest.slice(2);
@@ -1966,17 +1968,6 @@
     const jsonBytes = mode === 'Z:' && window.pako ? window.pako.inflate(rawBytes) : rawBytes;
     const parsed = JSON.parse(new TextDecoder().decode(jsonBytes));
     return { type: parsed.t === 'o' ? 'offer' : 'answer', sdp: parsed.s };
-  }
-
-  function parseRoomCodeInput(rawText) {
-    const trimmed = (rawText || '').trim();
-    if (!trimmed) return null;
-    if (trimmed.toUpperCase().startsWith(ROOM_PREFIX)) {
-      const id = trimmed.slice(ROOM_PREFIX.length).trim().toUpperCase();
-      return /^[A-Z0-9-]{4,32}$/.test(id) ? id : null;
-    }
-    if (/^RM-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(trimmed)) return trimmed.toUpperCase();
-    return null;
   }
 
   function inspectLocalCandidates(sdp) {
@@ -2021,7 +2012,7 @@
   }
 
   function isSupportedQrText(text) {
-    return Boolean(text && (text.startsWith(PAYLOAD_PREFIX) || parseRoomCodeInput(text)));
+    return Boolean(text && text.startsWith(PAYLOAD_PREFIX));
   }
 
   async function primeCameraPermissionForLocalIPs() {
@@ -2245,28 +2236,9 @@
     });
   }
 
-  function startSignalingForRoom(roomId) {
+  function startSignalingForRoom(_roomId) {
     stopSignalingLoops();
-    if (!roomId) return;
-    if (typeof BroadcastChannel !== 'undefined') {
-      try {
-        const bc = new BroadcastChannel(`lanbridge-room-${roomId}`);
-        bc.onmessage = (evt) => {
-          const msg = evt.data;
-          if (!msg || msg.fromId === state.selfId) return;
-          if (msg.kind === 'announce') {
-            ensureKnownPeer(msg.fromId, msg.fromName, msg.toneIndex);
-            maybeConnectToMeshPeer(msg.fromId, msg.fromName, msg.toneIndex);
-          } else if (msg.kind === 'mesh-signal' && msg.toId === state.selfId) {
-            handleIncomingMeshSignal(msg.fromId, msg.fromName, msg.toneIndex, msg.payload);
-          }
-        };
-        bc.postMessage({ kind: 'announce', roomId, fromId: state.selfId, fromName: state.selfName, toneIndex: state.selfToneIndex });
-        state.signalBroadcastChannel = bc;
-      } catch (_err) {}
-    }
-    joinHttpRoomSignal(roomId);
-    scheduleNextSignalPoll(1200);
+    // Direct WebRTC QR mode: no server room-code polling.
   }
 
   async function joinHttpRoomSignal(roomId) {
@@ -2293,31 +2265,7 @@
   }
 
   async function pollSignalOnce() {
-    if (!state.roomId || state.signalPollBusy) return;
-    state.signalPollBusy = true;
-    try {
-      const qs = new URLSearchParams({ roomId: state.roomId, peerId: state.selfId, name: state.selfName });
-      const res = await fetch(`/api/signal/poll?${qs.toString()}`);
-      if (res.ok) {
-        const data = await res.json();
-        state.serverSignalingAvailable = true;
-        if (data && Array.isArray(data.peers)) reconcileDiscoveredPeers(data.peers);
-        if (data && Array.isArray(data.messages)) {
-          for (let i = 0; i < data.messages.length; i++) {
-            const m = data.messages[i];
-            if (m && m.fromId && m.fromId !== state.selfId) {
-              await handleIncomingMeshSignal(m.fromId, m.fromName, 0, m.payload);
-            }
-          }
-        }
-      }
-    } catch (_err) {
-      state.serverSignalingAvailable = false;
-    } finally {
-      state.signalPollBusy = false;
-      const delay = getOnlinePeerCount() === 0 ? SIGNAL_POLL_FAST_MS : SIGNAL_POLL_IDLE_MS;
-      scheduleNextSignalPoll(delay);
-    }
+    // Direct WebRTC QR mode: no HTTP room-code polling.
   }
 
   function reconcileDiscoveredPeers(peersList) {
@@ -2358,11 +2306,9 @@
   }
 
   function refreshConnectionStatus() {
-    if (!state.roomId) { setStatus('Ready on local device', 'neutral'); return; }
     const online = getOnlinePeerCount();
-    if (online > 0) setStatus(`${online + 1} peers · Wi-Fi mesh`, 'connected');
-    else if (state.messages.length > 0) setStatus('Saved locally · Reconnecting...', 'working');
-    else setStatus('Waiting for peers...', 'working');
+    if (online > 0) setStatus(`${online} connected · Direct P2P`, 'connected');
+    else setStatus('Ready · Direct P2P', 'neutral');
     if (state.route.view === 'devices') renderDevicesView();
   }
 
@@ -2519,9 +2465,10 @@
       renderSidebar();
       renderMembersPanel();
       updateConversationHeader();
+      resetPeopleQrPanels();
       if (!wasConnected) {
         showToast(`${slot.name} connected`);
-        pushNotification({ title: 'Peer connected', body: `${slot.name} joined ${state.roomId}`, route: `/dm/${encodeURIComponent(slot.id)}`, convoKey: slot.id });
+        pushNotification({ title: 'Peer connected', body: `${slot.name} connected via WebRTC`, route: `/dm/${encodeURIComponent(slot.id)}`, convoKey: slot.id });
       }
     };
 
@@ -2768,8 +2715,7 @@
   async function restoreSavedRoomOnBoot() {
     let savedRoomId = '';
     try { savedRoomId = localStorage.getItem(STORAGE_KEYS.ACTIVE_ROOM) || ''; } catch (_err) {}
-    if (!savedRoomId) return;
-    await enterRoom(savedRoomId);
+    await enterRoom(savedRoomId || DEFAULT_LOCAL_STORE_ID);
   }
 
   function closeAllPeerConnections() {
@@ -2787,253 +2733,98 @@
   }
 
   async function leaveAndForgetRoom() {
-    const oldRoom = state.roomId;
+    const oldStore = state.roomId || DEFAULT_LOCAL_STORE_ID;
     stopDevicesScanner();
-    if (oldRoom) {
-      fetch('/api/signal/leave', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ roomId: oldRoom, peerId: state.selfId }),
-      }).catch(() => {});
-    }
     closeAllPeerConnections();
-    state.roomId = null;
     state.knownPeers.clear();
-    state.messages = [];
-    state.messageUids.clear();
-    state.unreadCounts.clear();
-    state.outgoingFileQueue = [];
-    state.isSendingFile = false;
-    revokePreviewUrls();
-    try { localStorage.removeItem(STORAGE_KEYS.ACTIVE_ROOM); } catch (_err) {}
+    await idbPut('rooms', { roomId: oldStore, knownPeers: [], updatedAt: Date.now() });
     await hideMiniplayer({ forceExitPip: true });
     stopPipDrawLoop();
     releaseWakeLock();
+    resetPeopleQrPanels();
     syncSelfIdentityUi();
-    setStatus('Ready on local device', 'neutral');
+    setStatus('Ready · Direct P2P', 'neutral');
     renderSidebar();
     renderMembersPanel();
     renderMessages();
     if (state.route.view === 'devices') renderDevicesView();
     if (state.route.view === 'transfers') renderTransfersDashboard();
-    showToast('Left room');
+    showToast('Disconnected and cleared peers');
   }
 
-  // ---------------------------------------------------------------------------
-  // People View (Add People by QR & One-Click Join Room)
-  // ---------------------------------------------------------------------------
-  let peopleRoomsFetchToken = 0;
-
-  async function fetchActiveRoomsFromServer() {
+  async function deleteRoomById(roomId) {
+    if (!roomId) return;
+    const wasCurrent = state.roomId === roomId;
     try {
-      const res = await fetch('/api/signal/rooms', { cache: 'no-store' });
-      if (!res.ok) return [];
-      const data = await res.json();
-      return data && Array.isArray(data.rooms) ? data.rooms : [];
-    } catch (_err) {
-      return [];
+      await fetch(`/api/signal/rooms/${encodeURIComponent(roomId)}`, { method: 'DELETE' });
+    } catch (_err) {}
+    await clearRoomStorage(roomId);
+    await idbDelete('rooms', roomId);
+
+    if (wasCurrent) {
+      stopDevicesScanner();
+      closeAllPeerConnections();
+      state.roomId = null;
+      state.knownPeers.clear();
+      state.messages = [];
+      state.messageUids.clear();
+      state.unreadCounts.clear();
+      state.outgoingFileQueue = [];
+      state.isSendingFile = false;
+      revokePreviewUrls();
+      try { localStorage.removeItem(STORAGE_KEYS.ACTIVE_ROOM); } catch (_err) {}
+      await hideMiniplayer({ forceExitPip: true });
+      stopPipDrawLoop();
+      releaseWakeLock();
+      syncSelfIdentityUi();
+      setStatus('Ready on local device', 'neutral');
+      renderSidebar();
+      renderMembersPanel();
+      renderMessages();
+      if (state.route.view === 'transfers') renderTransfersDashboard();
     }
+
+    if (state.route.view === 'devices') renderDevicesView();
+    showToast(`Deleted ${roomId}`);
   }
 
-  function renderPeopleRoomRows(entries) {
-    const listEl = el['people-rooms-list'];
-    if (!listEl) return;
-    listEl.innerHTML = '';
-
-    if (!entries.length) {
-      const empty = document.createElement('div');
-      empty.className = 'people-empty-state';
-      const txt = document.createElement('p');
-      txt.className = 'muted-copy';
-      txt.textContent = 'No rooms found yet. Create a room or scan someone\'s QR code to join them.';
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn-primary btn-sm';
-      btn.textContent = 'Create Room';
-      btn.addEventListener('click', () => createNewRoom({ goToDevices: true }));
-      empty.appendChild(txt);
-      empty.appendChild(btn);
-      listEl.appendChild(empty);
-      return;
-    }
-
-    entries.forEach((room) => {
-      const isCurrent = Boolean(state.roomId && state.roomId === room.roomId);
-      const row = document.createElement('div');
-      row.className = 'people-room-row';
-
-      const icon = document.createElement('span');
-      icon.className = 'people-room-icon';
-      icon.textContent = '#';
-      icon.setAttribute('aria-hidden', 'true');
-
-      const info = document.createElement('div');
-      info.className = 'people-room-info';
-      const nm = document.createElement('span');
-      nm.className = 'people-room-name tabular-nums';
-      nm.textContent = room.roomId;
-      const meta = document.createElement('span');
-      meta.className = 'people-room-meta';
-      if (room.live && room.peerCount > 0) {
-        const names = (room.peerNames || []).filter(Boolean).join(', ');
-        meta.textContent = `${room.peerCount} ${room.peerCount === 1 ? 'person' : 'people'} online${names ? ` · ${names}` : ''}`;
-      } else {
-        const savedNames = (room.savedNames || []).filter(Boolean).join(', ');
-        meta.textContent = savedNames ? `Saved · ${savedNames}` : 'Saved on this device';
-      }
-      info.appendChild(nm);
-      info.appendChild(meta);
-
-      row.appendChild(icon);
-      row.appendChild(info);
-
-      if (isCurrent) {
-        const badge = document.createElement('span');
-        badge.className = 'people-joined-badge';
-        badge.textContent = 'Joined';
-        row.appendChild(badge);
-      } else {
-        const joinBtn = document.createElement('button');
-        joinBtn.type = 'button';
-        joinBtn.className = 'btn-primary btn-sm';
-        joinBtn.textContent = 'Join';
-        joinBtn.addEventListener('click', async () => {
-          joinBtn.disabled = true;
-          joinBtn.textContent = 'Joining...';
-          await enterRoom(room.roomId, { navigateTo: '/' });
-          showToast(`Joined ${room.roomId}`);
-        });
-        row.appendChild(joinBtn);
-      }
-
-      listEl.appendChild(row);
-    });
+  // ---------------------------------------------------------------------------
+  // People View (Pure Direct WebRTC QR Offer/Answer Pairing)
+  // ---------------------------------------------------------------------------
+  function resetPeopleQrPanels() {
+    if (el['people-offer-idle']) el['people-offer-idle'].hidden = Boolean(state.pendingDirectInvite);
+    if (el['people-offer-loading']) el['people-offer-loading'].hidden = true;
+    if (el['people-offer-ready']) el['people-offer-ready'].hidden = !state.pendingDirectInvite;
+    if (el['devices-answer-wrap'] && !state.pendingDirectJoin) el['devices-answer-wrap'].hidden = true;
   }
 
-  async function renderDevicesView() {
-    if (!el['people-rooms-list']) return;
-
-    if (state.roomId) {
-      el['devices-no-room'].hidden = true;
-      el['devices-room-qr-wrap'].hidden = false;
-      const roomCode = `${ROOM_PREFIX}${state.roomId}`;
-      el['devices-room-qr-meta'].textContent = `${state.roomId} · Scan to join`;
-      renderQrToCanvas(el['devices-room-qr-canvas'], roomCode);
-    } else {
-      el['devices-no-room'].hidden = false;
-      el['devices-room-qr-wrap'].hidden = true;
-    }
-
-    const token = ++peopleRoomsFetchToken;
-    const savedRooms = await idbGetAll('rooms');
-    if (token !== peopleRoomsFetchToken) return;
-
-    const merged = new Map();
-    savedRooms.forEach((r) => {
-      if (!r || !r.roomId) return;
-      merged.set(r.roomId, {
-        roomId: r.roomId,
-        live: false,
-        peerCount: 0,
-        peerNames: [],
-        savedNames: Array.isArray(r.knownPeers) ? r.knownPeers.map((p) => p && p.name).filter(Boolean).slice(0, 4) : [],
-        updatedAt: r.updatedAt || 0,
-      });
-    });
-
-    if (state.roomId && !merged.has(state.roomId)) {
-      merged.set(state.roomId, {
-        roomId: state.roomId,
-        live: true,
-        peerCount: getOnlinePeerCount() + 1,
-        peerNames: [state.selfName],
-        savedNames: [],
-        updatedAt: Date.now(),
-      });
-    }
-
-    const sortRooms = () => Array.from(merged.values()).sort((a, b) => {
-      const aCur = a.roomId === state.roomId ? 1 : 0;
-      const bCur = b.roomId === state.roomId ? 1 : 0;
-      if (aCur !== bCur) return bCur - aCur;
-      if (a.live !== b.live) return Number(b.live) - Number(a.live);
-      return (b.updatedAt || 0) - (a.updatedAt || 0);
-    });
-
-    renderPeopleRoomRows(sortRooms());
-
-    const liveRooms = await fetchActiveRoomsFromServer();
-    if (token !== peopleRoomsFetchToken) return;
-
-    liveRooms.forEach((lr) => {
-      if (!lr || !lr.roomId) return;
-      const existing = merged.get(lr.roomId) || { savedNames: [], updatedAt: Date.now() };
-      merged.set(lr.roomId, {
-        roomId: lr.roomId,
-        live: true,
-        peerCount: lr.peerCount || 0,
-        peerNames: Array.isArray(lr.peerNames) ? lr.peerNames : [],
-        savedNames: existing.savedNames || [],
-        updatedAt: existing.updatedAt || Date.now(),
-      });
-    });
-
-    renderPeopleRoomRows(sortRooms());
+  async function removePeerById(peerId) {
+    if (!peerId) return;
+    closePeerSlot(peerId, true);
+    state.peers.delete(peerId);
+    state.knownPeers.delete(peerId);
+    await persistRoomState();
+    refreshConnectionStatus();
+    renderSidebar();
+    renderMembersPanel();
+    updateConversationHeader();
+    if (state.route.view === 'devices') renderDevicesView();
+    showToast('Person removed');
   }
 
-  async function applyPairingCode(rawInput) {
-    const trimmed = (rawInput || '').trim();
-    if (!trimmed) { showToast('Invalid QR code'); return; }
-
-    const roomId = parseRoomCodeInput(trimmed);
-    if (roomId) {
-      if (el['devices-answer-wrap']) el['devices-answer-wrap'].hidden = true;
-      await enterRoom(roomId, { navigateTo: '/' });
-      showToast(`Joined ${roomId}`);
-      return;
+  async function generateInlineOfferQr() {
+    if (!state.roomId) await enterRoom(DEFAULT_LOCAL_STORE_ID);
+    if (state.pendingDirectInvite) {
+      try {
+        if (state.pendingDirectInvite.dc) state.pendingDirectInvite.dc.close();
+        if (state.pendingDirectInvite.pc) state.pendingDirectInvite.pc.close();
+      } catch (_err) {}
+      state.pendingDirectInvite = null;
     }
 
-    if (trimmed.startsWith(PAYLOAD_PREFIX)) {
-      let desc;
-      try { desc = decodeSignalPayload(trimmed); } catch (err) { showToast(err.message); return; }
-      if (desc.type === 'answer') {
-        await applyDirectAnswerCode(trimmed);
-        return;
-      }
-      // Offer -> create Answer QR inline
-      await primeCameraPermissionForLocalIPs();
-      if (!state.roomId) await enterRoom(generateRoomId());
-      const pc = new RTCPeerConnection({ iceServers: [] });
-      state.pendingDirectJoin = { pc, dc: null };
-      pc.ondatachannel = (evt) => {
-        const slot = {
-          id: `direct-${randomCode(5).toLowerCase()}`,
-          name: 'Direct Peer', username: '', customStatus: '', toneIndex: Math.floor(Math.random() * 5),
-          pc, dc: evt.channel, connected: false, nextOutSeq: 1, incomingFiles: new Map(),
-        };
-        wireMeshDataChannel(slot, evt.channel);
-        state.pendingDirectJoin = null;
-      };
-      await pc.setRemoteDescription(desc);
-      const ans = await pc.createAnswer();
-      await pc.setLocalDescription(ans);
-      await waitForIceGatheringComplete(pc);
-      const ansCode = encodeSignalPayload(pc.localDescription);
-      el['devices-answer-wrap'].hidden = false;
-      el['devices-answer-code'].value = ansCode;
-      renderQrToCanvas(el['devices-answer-qr-canvas'], ansCode);
-      showToast('Answer QR ready — show it to the other peer');
-      return;
-    }
-
-    showToast('Unrecognized code format (expected LBR1: or LB1:)');
-  }
-
-  async function openDirectQrModal() {
-    if (!state.roomId) await enterRoom(generateRoomId());
-    el['direct-qr-modal'].hidden = false;
-    el['direct-step-prep'].hidden = false;
-    el['direct-step-qr'].hidden = true;
-    el['direct-step-scan'].hidden = true;
+    if (el['people-offer-idle']) el['people-offer-idle'].hidden = true;
+    if (el['people-offer-ready']) el['people-offer-ready'].hidden = true;
+    if (el['people-offer-loading']) el['people-offer-loading'].hidden = false;
 
     await primeCameraPermissionForLocalIPs();
     const pc = new RTCPeerConnection({ iceServers: [] });
@@ -3049,36 +2840,175 @@
       const code = encodeSignalPayload(pc.localDescription);
       state.pendingDirectInvite.offerCode = code;
       const stats = inspectLocalCandidates(pc.localDescription.sdp);
-      el['host-ice-warning'].hidden = !(stats.ipv4Count === 0 && stats.mdnsCount > 0);
-      el['host-offer-text'].value = code;
-      renderQrToCanvas(el['host-qr-canvas'], code);
-      el['host-qr-meta'].textContent = `${code.length} chars · Offer QR`;
-      el['direct-step-prep'].hidden = true;
-      el['direct-step-qr'].hidden = false;
+      if (el['people-offer-ice-warning']) {
+        el['people-offer-ice-warning'].hidden = !(stats.ipv4Count === 0 && stats.mdnsCount > 0);
+      }
+      renderQrToCanvas(el['people-offer-qr-canvas'], code);
+      if (el['people-offer-meta']) el['people-offer-meta'].textContent = 'Have the other person scan this QR';
+      if (el['people-offer-loading']) el['people-offer-loading'].hidden = true;
+      if (el['people-offer-ready']) el['people-offer-ready'].hidden = false;
     } catch (_err) {
-      el['direct-qr-modal'].hidden = true;
-      showToast('Could not create direct offer');
+      state.pendingDirectInvite = null;
+      if (el['people-offer-loading']) el['people-offer-loading'].hidden = true;
+      if (el['people-offer-idle']) el['people-offer-idle'].hidden = false;
+      showToast('Could not generate WebRTC QR');
     }
   }
 
+  function renderDevicesView() {
+    const listEl = el['people-rooms-list'];
+    if (!listEl) return;
+    resetPeopleQrPanels();
+
+    const roster = getEffectiveRoster();
+    listEl.innerHTML = '';
+
+    if (roster.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'people-empty-state';
+      const txt = document.createElement('p');
+      txt.className = 'muted-copy';
+      txt.textContent = 'No one connected yet. Tap Show My QR or Scan QR to connect directly.';
+      empty.appendChild(txt);
+      listEl.appendChild(empty);
+      return;
+    }
+
+    roster
+      .sort((a, b) => Number(b.connected) - Number(a.connected) || a.name.localeCompare(b.name))
+      .forEach((peer) => {
+        const row = document.createElement('div');
+        row.className = 'device-row';
+
+        const av = document.createElement('span');
+        av.className = `avatar avatar-tone-${Math.abs(peer.toneIndex) % 5}`;
+        const dot = document.createElement('span');
+        dot.className = `presence-dot ${peer.connected ? 'is-online' : peer.connecting ? 'is-connecting' : ''}`;
+        av.appendChild(dot);
+        renderAvatarContents(av, peer.name, peer.avatar, { preserveDot: true });
+
+        const info = document.createElement('div');
+        info.className = 'device-row-info';
+        const nm = document.createElement('span');
+        nm.className = 'device-row-name';
+        nm.textContent = peer.name;
+        const meta = document.createElement('span');
+        meta.className = 'device-row-meta';
+        meta.textContent = peer.connected
+          ? (peer.customStatus || 'Connected via WebRTC')
+          : peer.connecting
+          ? 'Connecting...'
+          : 'Offline';
+        info.appendChild(nm);
+        info.appendChild(meta);
+
+        const actions = document.createElement('div');
+        actions.className = 'people-room-actions';
+
+        const dmBtn = document.createElement('button');
+        dmBtn.type = 'button';
+        dmBtn.className = 'btn-secondary btn-xs';
+        dmBtn.textContent = 'DM';
+        dmBtn.addEventListener('click', () => navigate(`/dm/${encodeURIComponent(peer.id)}`));
+        actions.appendChild(dmBtn);
+
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'btn-danger btn-xs';
+        rmBtn.textContent = 'Remove';
+        let confirmTimer = null;
+        rmBtn.addEventListener('click', async () => {
+          if (rmBtn.dataset.confirming !== '1') {
+            rmBtn.dataset.confirming = '1';
+            rmBtn.textContent = 'Confirm?';
+            confirmTimer = setTimeout(() => {
+              rmBtn.dataset.confirming = '0';
+              rmBtn.textContent = 'Remove';
+            }, 4000);
+            return;
+          }
+          if (confirmTimer) clearTimeout(confirmTimer);
+          await removePeerById(peer.id);
+        });
+        actions.appendChild(rmBtn);
+
+        row.appendChild(av);
+        row.appendChild(info);
+        row.appendChild(actions);
+        listEl.appendChild(row);
+      });
+  }
+
+  async function applyPairingCode(rawInput) {
+    const trimmed = (rawInput || '').trim();
+    if (!trimmed) { showToast('Invalid QR code'); return; }
+
+    if (trimmed.startsWith(PAYLOAD_PREFIX)) {
+      let desc;
+      try { desc = decodeSignalPayload(trimmed); } catch (err) { showToast(err.message); return; }
+      if (desc.type === 'answer') {
+        await applyDirectAnswerCode(trimmed);
+        return;
+      }
+      // Offer -> create Answer QR inline
+      await primeCameraPermissionForLocalIPs();
+      if (!state.roomId) await enterRoom(DEFAULT_LOCAL_STORE_ID);
+      if (state.pendingDirectJoin) {
+        try { if (state.pendingDirectJoin.pc) state.pendingDirectJoin.pc.close(); } catch (_err) {}
+        state.pendingDirectJoin = null;
+      }
+      const pc = new RTCPeerConnection({ iceServers: [] });
+      state.pendingDirectJoin = { pc, dc: null };
+      pc.ondatachannel = (evt) => {
+        const slot = {
+          id: `direct-${randomCode(5).toLowerCase()}`,
+          name: 'Direct Peer', username: '', customStatus: '', avatar: '',
+          toneIndex: Math.floor(Math.random() * 5),
+          pc, dc: evt.channel, connected: false, nextOutSeq: 1, incomingFiles: new Map(),
+        };
+        wireMeshDataChannel(slot, evt.channel);
+        state.pendingDirectJoin = null;
+      };
+      await pc.setRemoteDescription(desc);
+      const ans = await pc.createAnswer();
+      await pc.setLocalDescription(ans);
+      await waitForIceGatheringComplete(pc);
+      const ansCode = encodeSignalPayload(pc.localDescription);
+      el['devices-answer-wrap'].hidden = false;
+      el['devices-answer-code'].value = ansCode;
+      renderQrToCanvas(el['devices-answer-qr-canvas'], ansCode);
+      showToast('Answer QR ready — have the other person scan it');
+      return;
+    }
+
+    showToast('Unrecognized QR code (expected WebRTC QR)');
+  }
+
+  async function openDirectQrModal() {
+    if (!state.roomId) await enterRoom(DEFAULT_LOCAL_STORE_ID);
+    navigate('/people');
+    generateInlineOfferQr();
+  }
+
   async function applyDirectAnswerCode(rawCode) {
-    if (!state.pendingDirectInvite) { showToast('Open Offline Direct QR first'); return; }
+    if (!state.pendingDirectInvite) { showToast('Tap Show My QR first'); return; }
     try {
       const desc = decodeSignalPayload(rawCode);
-      if (desc.type !== 'answer') throw new Error('Expected an Answer code');
+      if (desc.type !== 'answer') throw new Error('Expected an Answer QR code');
       const { tempId, pc, dc } = state.pendingDirectInvite;
       await pc.setRemoteDescription(desc);
       const slot = {
-        id: tempId, name: 'Direct Peer', username: '', customStatus: '',
+        id: tempId, name: 'Direct Peer', username: '', customStatus: '', avatar: '',
         toneIndex: Math.floor(Math.random() * 5), pc, dc, connected: false,
         nextOutSeq: 1, incomingFiles: new Map(),
       };
       wireMeshDataChannel(slot, dc);
       state.pendingDirectInvite = null;
+      resetPeopleQrPanels();
       closeDirectQrModal();
-      showToast('Connecting direct peer...');
+      showToast('Connecting peer via WebRTC...');
     } catch (err) {
-      showToast(err.message || 'Invalid answer code');
+      showToast(err.message || 'Invalid answer QR code');
     }
   }
 
@@ -3094,9 +3024,9 @@
     syncChatLayout();
     syncMuteButtonUi();
     if (state.activeTarget === 'all') {
-      const online = getOnlinePeerCount() + 1;
+      const online = getOnlinePeerCount();
       if (el['chat-title']) el['chat-title'].textContent = '# Everyone';
-      if (el['chat-subtitle']) el['chat-subtitle'].textContent = state.roomId ? `${state.roomId} · ${online} online` : 'Local Wi-Fi room';
+      if (el['chat-subtitle']) el['chat-subtitle'].textContent = online > 0 ? `Direct WebRTC · ${online} connected` : 'Direct WebRTC · No peers connected';
       if (el['composer-input']) el['composer-input'].placeholder = 'Message #Everyone...';
       return;
     }
@@ -3217,23 +3147,14 @@
     container.innerHTML = '';
     container.classList.toggle('is-compact', state.prefs.compactBubbles);
 
-    // No room open yet -> show animated welcome empty state
-    if (!state.roomId) {
-      el['chat-empty-state'].hidden = false;
-      el['chat-empty-title'].textContent = 'Start your local Wi-Fi room';
-      el['chat-empty-copy'].textContent = 'Create an equal-peer room with a permanent QR code, or connect to an existing device over LAN.';
-      el['chat-empty-actions'].hidden = false;
-      return;
-    }
-
     const visible = getVisibleMessages();
     if (visible.length === 0) {
       el['chat-empty-state'].hidden = false;
       el['chat-empty-title'].textContent =
-        state.activeTarget === 'all' ? 'Room is ready' : 'Start a direct conversation';
+        state.activeTarget === 'all' ? 'Connect with people nearby' : 'Start a direct conversation';
       el['chat-empty-copy'].textContent =
         state.activeTarget === 'all'
-          ? 'Send a message, share files, or pair another device over local Wi-Fi.'
+          ? 'Scan WebRTC QR codes to connect directly over local Wi-Fi. Messages and files stay on your devices.'
           : 'Messages and files sent here are private between you and this peer.';
       el['chat-empty-actions'].hidden = getOnlinePeerCount() > 0;
       return;
@@ -3985,10 +3906,10 @@
     ctx.textAlign = 'left';
     ctx.fillStyle = '#f4f4f6';
     ctx.font = '700 20px system-ui, -apple-system, sans-serif';
-    ctx.fillText(state.roomId || 'LanBridge', 24, 78);
+    ctx.fillText('LanBridge', 24, 78);
     ctx.fillStyle = '#a1a1aa';
     ctx.font = '500 13px system-ui, -apple-system, sans-serif';
-    ctx.fillText(state.roomId ? `${online + 1} peers online · Wi-Fi mesh` : 'No active room', 24, 104);
+    ctx.fillText(online > 0 ? `${online} connected · Direct P2P` : 'Direct WebRTC P2P', 24, 104);
     ctx.fillStyle = '#71717a';
     ctx.font = '600 11px ui-monospace, monospace';
     ctx.fillText(formatTimeFull(Date.now()), 24, h - 26);
@@ -4033,9 +3954,9 @@
     try {
       if (typeof MediaMetadata !== 'undefined') {
         navigator.mediaSession.metadata = new MediaMetadata({
-          title: state.roomId ? `LanBridge · ${state.roomId}` : 'LanBridge Live',
-          artist: `${getOnlinePeerCount() + 1} peers connected`,
-          album: 'Local Wi-Fi Mesh',
+          title: 'LanBridge Direct P2P',
+          artist: `${getOnlinePeerCount()} connected`,
+          album: 'Direct WebRTC',
         });
       }
       navigator.mediaSession.setActionHandler('enterpictureinpicture', () => {
@@ -4118,13 +4039,12 @@
     const active = isInSystemPip();
     state.pipActive = active;
     if (el['keepalive-miniplayer']) el['keepalive-miniplayer'].hidden = !state.miniplayerOpen;
-    if (el['miniplayer-room-label']) el['miniplayer-room-label'].textContent = state.roomId || 'LanBridge';
+    if (el['miniplayer-room-label']) el['miniplayer-room-label'].textContent = 'Direct P2P';
     if (el['miniplayer-status-label']) {
       const online = getOnlinePeerCount();
-      if (!state.roomId) el['miniplayer-status-label'].textContent = 'Standby';
-      else if (active) el['miniplayer-status-label'].textContent = `${online + 1} live · PiP on`;
-      else if (state.prefs.autoPip) el['miniplayer-status-label'].textContent = `${online + 1} live · Auto-PiP`;
-      else el['miniplayer-status-label'].textContent = `${online + 1} live`;
+      if (active) el['miniplayer-status-label'].textContent = `${online} connected · PiP on`;
+      else if (state.prefs.autoPip) el['miniplayer-status-label'].textContent = `${online} connected · Auto-PiP`;
+      else el['miniplayer-status-label'].textContent = `${online} connected`;
     }
     if (el['btn-pip-toggle']) el['btn-pip-toggle'].textContent = active ? 'Exit PiP' : 'Float';
     if (el['btn-dock-pip']) el['btn-dock-pip'].classList.toggle('is-active', active || state.miniplayerOpen);
@@ -4378,9 +4298,7 @@
     });
 
     // Chat empty states & controls
-    el['btn-empty-create-room'].addEventListener('click', () => createNewRoom({ goToDevices: false }));
     el['btn-empty-pair-qr'].addEventListener('click', () => navigate('/people'));
-    el['btn-empty-manual'].addEventListener('click', () => navigate('/people'));
     el['btn-members-add-user'].addEventListener('click', () => navigate('/people'));
     el['btn-filter-all'].addEventListener('click', () => { state.streamFilter = 'all'; el['btn-filter-all'].classList.add('is-active'); el['btn-filter-files'].classList.remove('is-active'); renderMessages(); });
     el['btn-filter-files'].addEventListener('click', () => { state.streamFilter = 'files'; el['btn-filter-files'].classList.add('is-active'); el['btn-filter-all'].classList.remove('is-active'); renderMessages(); });
@@ -4423,9 +4341,26 @@
       if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) enqueueFilesToSend(e.dataTransfer.files);
     });
 
-    // People page (QR pairing & one-click join room)
-    el['btn-devices-create-room'].addEventListener('click', () => createNewRoom({ goToDevices: true }));
-    el['btn-devices-start-empty'].addEventListener('click', () => createNewRoom({ goToDevices: true }));
+    // People page (Direct WebRTC QR Offer/Answer pairing)
+    el['btn-people-show-qr'].addEventListener('click', generateInlineOfferQr);
+    el['btn-people-regen-qr'].addEventListener('click', generateInlineOfferQr);
+    el['btn-people-scan-answer'].addEventListener('click', () => {
+      state.devicesScannerOpen = true;
+      el['devices-scanner-box'].hidden = false;
+      el['devices-scan-status'].hidden = false;
+      el['btn-devices-toggle-scan'].textContent = 'Stop Camera';
+      el['devices-scanner-box'].scrollIntoView({ behavior: 'smooth', block: 'center' });
+      startCameraScanner(el['devices-scan-video'], el['devices-scan-status'], (code) => {
+        stopDevicesScanner();
+        applyDirectAnswerCode(code);
+      });
+    });
+    el['btn-people-upload-answer'].addEventListener('click', () => el['people-answer-file-input'].click());
+    el['people-answer-file-input'].addEventListener('change', async (e) => {
+      const f = e.target.files && e.target.files[0]; e.target.value = '';
+      if (!f) return;
+      try { const code = await decodeQrFromImageFile(f); await applyDirectAnswerCode(code); } catch (err) { showToast(err.message); }
+    });
     el['btn-devices-toggle-scan'].addEventListener('click', () => {
       if (state.devicesScannerOpen) { stopDevicesScanner(); return; }
       state.devicesScannerOpen = true;
@@ -4442,10 +4377,6 @@
       const f = e.target.files && e.target.files[0]; e.target.value = '';
       if (!f) return;
       try { const code = await decodeQrFromImageFile(f); await applyPairingCode(code); } catch (err) { showToast(err.message); }
-    });
-    el['btn-people-refresh-rooms'].addEventListener('click', () => {
-      renderDevicesView();
-      showToast('Refreshing rooms...');
     });
 
     // Direct QR Modal

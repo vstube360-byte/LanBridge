@@ -74,22 +74,6 @@ async function startServer() {
     res.json({ ok: true, rooms: rooms.size });
   });
 
-  app.get('/api/signal/rooms', (_req, res) => {
-    const now = Date.now();
-    const list: Array<{ roomId: string; peerCount: number; peerNames: string[] }> = [];
-    for (const room of Array.from(rooms.values())) {
-      pruneStalePeers(room, now);
-      if (room.peers.size > 0) {
-        list.push({
-          roomId: room.roomId,
-          peerCount: room.peers.size,
-          peerNames: Array.from(room.peers.values()).map((p) => p.name || 'Device').slice(0, 5),
-        });
-      }
-    }
-    res.json({ ok: true, rooms: list });
-  });
-
   // Equal-peer room rendezvous & WebRTC signaling
   app.post('/api/signal/join', (req, res) => {
     const body = req.body || {};
