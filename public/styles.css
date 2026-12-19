@@ -1850,18 +1850,24 @@ html[data-theme='light'] .avatar-tone-4 { color: #0e7490; }
   border: 1px solid var(--border-subtle);
 }
 .qr-frame {
-  padding: 12px;
+  padding: 14px;
   background: #ffffff;
   border-radius: var(--radius-md);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 100%;
+  max-width: 340px;
   box-shadow: var(--shadow-sm);
 }
 .qr-frame canvas {
   display: block;
-  max-width: 210px;
+  width: 100%;
+  max-width: 312px;
   height: auto;
+  image-rendering: -webkit-optimize-contrast;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
 }
 .video-viewport {
   position: relative;

@@ -1987,16 +1987,19 @@
     qr.addData(text);
     qr.make();
     const count = qr.getModuleCount();
-    const quiet = 3;
+    const quiet = 4;
     const totalModules = count + quiet * 2;
-    const scale = Math.max(2, Math.floor(240 / totalModules));
+    const dpr = Math.max(2, window.devicePixelRatio || 2);
+    const targetPx = Math.max(720, Math.round(360 * dpr));
+    const scale = Math.max(6, Math.ceil(targetPx / totalModules));
     const size = totalModules * scale;
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, size, size);
-    ctx.fillStyle = '#070709';
+    ctx.fillStyle = '#000000';
     for (let r = 0; r < count; r++) {
       for (let c = 0; c < count; c++) {
         if (qr.isDark(r, c)) ctx.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale);
