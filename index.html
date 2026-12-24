@@ -3,15 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>LanBridge — Local Wi-Fi Messaging &amp; File Sharing</title>
+    <title>LanBridge — Local Wi-Fi File Transfer</title>
     <meta
       name="description"
-      content="Peer-to-peer local Wi-Fi messaging, direct messages, and disk-backed file transfers over WebRTC mesh with QR pairing."
+      content="Direct peer-to-peer local Wi-Fi file transfer over WebRTC with QR device pairing and disk-backed storage."
     />
-    <meta property="og:title" content="LanBridge — Local Wi-Fi Messaging &amp; File Sharing" />
+    <meta property="og:title" content="LanBridge — Local Wi-Fi File Transfer" />
     <meta
       property="og:description"
-      content="Peer-to-peer local Wi-Fi messaging, direct messages, and disk-backed file transfers over WebRTC mesh with QR pairing."
+      content="Direct peer-to-peer local Wi-Fi file transfer over WebRTC with QR device pairing and disk-backed storage."
     />
     <meta property="og:type" content="website" />
 
@@ -34,12 +34,12 @@
     <script src="/app.js" defer></script>
   </head>
   <body>
-    <div id="app-shell" class="app-shell">
+    <div id="app-shell" class="app-shell ft-shell">
       <div id="sidebar-backdrop" class="drawer-backdrop" hidden></div>
 
-      <!-- Left Sidebar (Discord-inspired compact navigation) -->
-      <aside id="app-sidebar" class="sidebar" aria-label="Workspace navigation">
-        <div class="sidebar-brand">
+      <!-- Clean Top Navigation Bar (File Transfer App Shell) -->
+      <header class="ft-topbar">
+        <div class="ft-topbar-inner">
           <a href="/" id="brand-home-link" class="brand-link" data-route="/">
             <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
               <rect x="3" y="3" width="7" height="7" rx="1.5" />
@@ -49,125 +49,42 @@
             </svg>
             <span>Lan<span class="brand-accent">Bridge</span></span>
           </a>
-          <button type="button" id="btn-close-sidebar" class="btn-icon mobile-only" aria-label="Close sidebar">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round" />
-            </svg>
-          </button>
-        </div>
 
-        <!-- Direct P2P Status Pill -->
-        <button type="button" id="sidebar-room-card" class="sidebar-room-pill" data-route="/people" title="Add people by WebRTC QR">
-          <span class="sidebar-room-info">
-            <span id="sidebar-room-name" class="sidebar-room-name">Direct P2P</span>
-            <span class="sidebar-room-sub">
-              <span id="sidebar-room-dot" class="room-status-dot" aria-hidden="true"></span>
-              <span id="sidebar-room-status">Tap to add people</span>
-            </span>
-          </span>
-          <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path d="M9 18l6-6-6-6" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </button>
-
-        <nav class="sidebar-scroll" aria-label="Conversations and pages">
-          <!-- Everyone Group Channel -->
-          <div class="sidebar-section">
-            <div class="sidebar-section-head">
-              <button type="button" id="btn-toggle-channels-sec" class="section-toggle" aria-expanded="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                  <path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
-                <span>Channels</span>
-              </button>
-            </div>
-            <div id="sidebar-channels-body">
-              <button type="button" id="nav-everyone" class="sidebar-item is-active" data-route="/">
-                <span class="avatar avatar-sm avatar-room" aria-hidden="true">#</span>
-                <span class="sidebar-item-info">
-                  <span class="sidebar-item-title">Everyone</span>
-                  <span id="nav-everyone-sub" class="sidebar-item-sub">Group conversation</span>
-                </span>
-                <span id="unread-everyone" class="unread-badge" hidden>0</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="sidebar-divider" aria-hidden="true"></div>
-
-          <!-- Direct Messages -->
-          <div class="sidebar-section">
-            <div class="sidebar-section-head">
-              <button type="button" id="btn-toggle-dms-sec" class="section-toggle" aria-expanded="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                  <path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
-                <span>Direct Messages</span>
-              </button>
-              <button type="button" id="btn-sidebar-new-dm" class="section-add-btn" title="Pair new user / start DM" aria-label="Start new DM">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
-                  <path d="M12 5v14M5 12h14" stroke-linecap="round" />
-                </svg>
-              </button>
-            </div>
-            <div id="sidebar-dms-body" class="sidebar-dm-list"></div>
-          </div>
-
-          <div class="sidebar-divider" aria-hidden="true"></div>
-
-          <!-- Workspace Views -->
-          <div class="sidebar-section">
-            <div class="sidebar-section-head">
-              <span>Workspace</span>
-            </div>
-            <button type="button" id="nav-devices" class="sidebar-item" data-route="/people">
-              <svg class="sidebar-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
-                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" stroke-linecap="round" stroke-linejoin="round" />
-                <circle cx="9" cy="7" r="4" />
-                <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-              <span class="sidebar-item-info">
-                <span class="sidebar-item-title">People</span>
-              </span>
-              <span id="sidebar-online-count" class="meta-line tabular-nums">0</span>
-            </button>
-
-            <button type="button" id="nav-transfers" class="sidebar-item" data-route="/transfers">
-              <svg class="sidebar-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+          <nav class="ft-nav" aria-label="Primary navigation">
+            <button type="button" id="nav-transfers" class="ft-nav-btn is-active" data-route="/">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <path d="M7 10l5-5 5 5M12 5v10" stroke-linecap="round" stroke-linejoin="round" />
                 <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke-linecap="round" />
               </svg>
-              <span class="sidebar-item-info">
-                <span class="sidebar-item-title">Transfers</span>
-              </span>
+              <span>Transfer</span>
               <span id="sidebar-active-transfers" class="unread-badge" hidden>0</span>
             </button>
 
-            <button type="button" id="nav-settings" class="sidebar-item" data-route="/settings">
-              <svg class="sidebar-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+            <button type="button" id="nav-devices" class="ft-nav-btn" data-route="/people">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <rect x="2" y="4" width="13" height="10" rx="2" />
+                <rect x="17" y="9" width="5" height="11" rx="1.2" />
+              </svg>
+              <span>Devices</span>
+              <span id="sidebar-online-count" class="ft-count tabular-nums">0</span>
+            </button>
+
+            <button type="button" id="nav-settings" class="ft-nav-btn" data-route="/settings">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <circle cx="12" cy="12" r="3" />
                 <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
-              <span class="sidebar-item-info">
-                <span class="sidebar-item-title">Settings</span>
-              </span>
+              <span>Settings</span>
             </button>
-          </div>
-        </nav>
+          </nav>
 
-        <!-- Discord-style Bottom User Panel -->
-        <div class="sidebar-user-dock">
-          <button type="button" id="btn-self-profile" class="user-dock-profile" title="Edit your profile">
-            <span id="dock-self-avatar" class="avatar avatar-sm avatar-self">
-              <span id="dock-self-initials" class="avatar-initials">ME</span>
-              <span class="presence-dot is-online" aria-hidden="true"></span>
-            </span>
-            <span class="user-dock-meta">
-              <span id="dock-self-name" class="user-dock-name">Device</span>
-              <span id="dock-self-status" class="user-dock-status">Online on Wi-Fi</span>
-            </span>
-          </button>
-          <div class="user-dock-actions">
+          <div class="ft-topbar-actions">
+            <button type="button" id="btn-global-search" class="btn-icon" aria-label="Search files and devices" title="Search (Ctrl+K)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="11" cy="11" r="7" />
+                <path d="M21 21l-4.35-4.35" stroke-linecap="round" />
+              </svg>
+            </button>
             <span class="notif-btn-wrap">
               <button type="button" id="btn-open-notifications" class="btn-icon" aria-label="Notifications" title="Notifications">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
@@ -190,285 +107,31 @@
             </button>
           </div>
         </div>
-      </aside>
+      </header>
 
-      <!-- Main Column -->
-      <div class="main-column">
-        <!-- Minimal Top Header: ONLY a prominent Search Button (+ mobile drawer trigger) -->
-        <header class="top-header">
-          <button type="button" id="btn-open-sidebar" class="btn-icon mobile-menu-btn" aria-label="Open navigation">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M3 6h18M3 12h18M3 18h18" stroke-linecap="round" />
-            </svg>
-          </button>
+      <!-- Hidden file picker shared by Send Files & Dropzone -->
+      <input type="file" id="chat-file-input" multiple hidden />
 
-          <button type="button" id="btn-global-search" class="global-search-trigger" aria-label="Search LanBridge">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <circle cx="11" cy="11" r="7" />
-              <path d="M21 21l-4.35-4.35" stroke-linecap="round" />
-            </svg>
-            <span class="search-trigger-label">Search messages, users, devices, files...</span>
-            <span class="kbd-hint">Ctrl+K</span>
-          </button>
-        </header>
-
-        <!-- SPA Route Outlet -->
-        <main class="view-outlet">
-          <!-- ROUTE: / and /dm/:userId (Everyone & Direct Messages) -->
-          <section id="view-chat" class="route-view route-chat">
-            <div id="chat-layout" class="chat-layout">
-              <div class="chat-main">
-                <!-- Quiet Conversation Sub-Bar -->
-                <div class="chat-subbar">
-                  <div class="chat-subbar-left">
-                    <button type="button" id="btn-chat-back-mobile" class="btn-icon mobile-only" aria-label="Back to conversations">
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M15 18l-6-6 6-6" stroke-linecap="round" stroke-linejoin="round" />
-                      </svg>
-                    </button>
-                    <div class="chat-heading-wrap">
-                      <h1 id="chat-title" class="chat-title"># Everyone</h1>
-                      <span id="chat-subtitle" class="chat-subtitle">Local Wi-Fi room</span>
-                    </div>
-                  </div>
-
-                  <div class="chat-subbar-actions">
-                    <div class="segmented" role="tablist" aria-label="Filter messages">
-                      <button type="button" id="btn-filter-all" class="seg-tab is-active" role="tab">All</button>
-                      <button type="button" id="btn-filter-files" class="seg-tab" role="tab">Files</button>
-                    </div>
-                    <button type="button" id="btn-mute-convo" class="btn-icon" title="Mute conversation" aria-label="Mute conversation">
-                      <svg id="icon-mute-convo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-                        <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0" stroke-linecap="round" stroke-linejoin="round" />
-                      </svg>
-                    </button>
-                    <button type="button" id="btn-toggle-members" class="btn-icon is-active" title="Toggle members panel" aria-label="Toggle members panel">
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-                        <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" stroke-linecap="round" />
-                        <circle cx="9" cy="7" r="4" />
-                        <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" stroke-linecap="round" />
-                      </svg>
-                    </button>
-                  </div>
-                </div>
-
-                <!-- Scrollable Feed -->
-                <div id="chat-feed-wrap" class="chat-feed-wrap">
-                  <!-- Animated Empty State (no room or empty conversation) -->
-                  <div id="chat-empty-state" class="empty-state">
-                    <div class="empty-orb-wrap" aria-hidden="true">
-                      <div class="empty-orb-ring"></div>
-                      <div class="empty-orb-core">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-                          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" stroke-linecap="round" stroke-linejoin="round" />
-                        </svg>
-                      </div>
-                    </div>
-                    <h2 id="chat-empty-title" class="empty-title">Connect with people nearby</h2>
-                    <p id="chat-empty-copy" class="empty-copy">
-                      Scan WebRTC QR codes to connect directly over local Wi-Fi. Messages and files stay on your devices.
-                    </p>
-                    <div id="chat-empty-actions" class="empty-actions">
-                      <button type="button" id="btn-empty-pair-qr" class="btn-primary">
-                        Add People by QR
-                      </button>
-                    </div>
-                  </div>
-
-                  <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
-
-                  <div id="drag-overlay" class="drag-overlay" hidden>
-                    <svg class="btn-svg" style="width:32px;height:32px;color:var(--accent)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
-                    <span>Drop files to send over local Wi-Fi</span>
-                  </div>
-                </div>
-
-                <!-- Modern Expanded Glass Composer -->
-                <div id="composer-shell" class="composer-shell">
-                  <div id="reply-banner" class="composer-banner" hidden>
-                    <span class="truncate">Replying to <strong id="reply-banner-author">Peer</strong>: <span id="reply-banner-snippet"></span></span>
-                    <button type="button" id="btn-cancel-reply" class="btn-icon" style="width:24px;height:24px" aria-label="Cancel reply">
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round" />
-                      </svg>
-                    </button>
-                  </div>
-
-                  <div class="composer-card">
-                    <div class="composer-toolbar" aria-label="Message formatting">
-                      <button type="button" class="fmt-btn" data-fmt="bold" title="Bold (**text**)">B</button>
-                      <button type="button" class="fmt-btn" data-fmt="italic" title="Italic (*text*)" style="font-style:italic">I</button>
-                      <button type="button" class="fmt-btn" data-fmt="code" title="Inline code (`code`)" style="font-family:var(--font-mono)">&lt;/&gt;</button>
-                      <button type="button" class="fmt-btn" data-fmt="block" title="Code block">```</button>
-                      <button type="button" class="fmt-btn" data-fmt="quote" title="Quote">&gt;</button>
-                    </div>
-
-                    <div class="composer-input-row">
-                      <button type="button" id="btn-attach-file" class="btn-icon" title="Attach file" aria-label="Attach file">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                          <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" stroke-linecap="round" stroke-linejoin="round" />
-                        </svg>
-                      </button>
-                      <input type="file" id="chat-file-input" multiple hidden />
-
-                      <textarea
-                        id="composer-input"
-                        class="composer-textarea"
-                        rows="1"
-                        placeholder="Message #Everyone..."
-                      ></textarea>
-
-                      <div class="composer-right-actions">
-                        <button type="button" id="btn-emoji-picker" class="btn-icon" title="Insert emoji" aria-label="Insert emoji">
-                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-                            <circle cx="12" cy="12" r="9" />
-                            <path d="M8 14s1.5 2 4 2 4-2 4-2" stroke-linecap="round" />
-                            <circle cx="9" cy="10" r="1" fill="currentColor" stroke="none" />
-                            <circle cx="15" cy="10" r="1" fill="currentColor" stroke="none" />
-                          </svg>
-                        </button>
-                        <button type="button" id="btn-send-msg" class="btn-primary btn-sm" aria-label="Send message">
-                          <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                            <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" stroke-linecap="round" stroke-linejoin="round" />
-                          </svg>
-                          <span>Send</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+      <!-- Main Route Outlet -->
+      <main class="view-outlet ft-main">
+        <!-- ROUTE: / and /transfers (Primary File Transfer Hub) -->
+        <section id="view-transfers" class="route-view">
+          <div class="page-container ft-container">
+            <div class="ft-hero-head">
+              <div>
+                <h1 class="ft-hero-title">Send &amp; Receive Files</h1>
+                <p class="ft-hero-subtitle">
+                  <span id="sidebar-room-dot" class="room-status-dot" aria-hidden="true"></span>
+                  <span id="sidebar-room-status">Ready · Direct P2P over local Wi-Fi</span>
+                </p>
               </div>
-
-              <!-- Collapsible Right Members Panel -->
-              <aside id="members-panel" class="members-panel" aria-label="Room members">
-                <div style="display:flex;align-items:center;justify-content:space-between;padding:0 6px">
-                  <span style="font-size:12px;font-weight:700;color:var(--text-primary)">Members</span>
-                  <button type="button" id="btn-close-members-mobile" class="btn-icon mobile-only" style="width:28px;height:28px" aria-label="Close members">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                      <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round" />
-                    </svg>
-                  </button>
-                </div>
-                <div id="members-list"></div>
-                <button type="button" id="btn-members-add-user" class="btn-secondary btn-sm btn-full">
-                  Add People
+              <div class="transfer-head-actions">
+                <button type="button" id="btn-transfers-add-people" class="btn-secondary">
+                  <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+                  </svg>
+                  <span>Add Device</span>
                 </button>
-              </aside>
-            </div>
-          </section>
-
-          <!-- ROUTE: /people (Direct WebRTC QR Pairing) -->
-          <section id="view-devices" class="route-view" hidden>
-            <div class="page-container">
-              <div class="page-head">
-                <div>
-                  <h1 class="page-title">People</h1>
-                  <p class="page-subtitle">Connect directly over local Wi-Fi by scanning WebRTC QR codes</p>
-                </div>
-              </div>
-
-              <div class="devices-grid">
-                <!-- Card 1: Create Offer QR & Scan Answer QR -->
-                <div class="glass-card">
-                  <div>
-                    <h2 class="card-title">Share My QR</h2>
-                    <p class="card-desc">1. Generate your WebRTC QR for the other person to scan. 2. Then scan their Answer QR back.</p>
-                  </div>
-
-                  <div id="people-offer-idle" class="qr-showcase">
-                    <p class="muted-copy">Ready to start a direct peer-to-peer connection.</p>
-                    <button type="button" id="btn-people-show-qr" class="btn-primary btn-sm">
-                      Show My QR
-                    </button>
-                  </div>
-
-                  <div id="people-offer-loading" class="qr-showcase" hidden>
-                    <p class="muted-copy">Generating WebRTC QR code...</p>
-                  </div>
-
-                  <div id="people-offer-ready" class="qr-showcase" hidden>
-                    <div class="qr-frame">
-                      <canvas id="people-offer-qr-canvas" aria-label="WebRTC Offer QR Code"></canvas>
-                    </div>
-                    <p id="people-offer-meta" class="meta-line tabular-nums">Have the other person scan this QR</p>
-                    <p id="people-offer-ice-warning" class="meta-line" style="color:var(--status-warn)" hidden>
-                      Only mDNS .local candidates found. Allow camera permission on both devices if connection stalls.
-                    </p>
-                    <div class="people-qr-actions">
-                      <button type="button" id="btn-people-scan-answer" class="btn-primary btn-sm">
-                        Scan Answer QR
-                      </button>
-                      <button type="button" id="btn-people-upload-answer" class="btn-secondary btn-sm">
-                        Upload Answer
-                      </button>
-                      <button type="button" id="btn-people-regen-qr" class="btn-ghost btn-sm">
-                        New QR
-                      </button>
-                      <input type="file" id="people-answer-file-input" accept="image/*" hidden />
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Card 2: Scan Offer QR & Show Answer QR -->
-                <div class="glass-card">
-                  <div>
-                    <h2 class="card-title">Scan a QR</h2>
-                    <p class="card-desc">Scan someone's WebRTC QR code to connect directly and generate your Answer QR.</p>
-                  </div>
-
-                  <div class="video-viewport" id="devices-scanner-box" hidden>
-                    <video id="devices-scan-video" playsinline webkit-playsinline autoplay muted></video>
-                    <div class="scan-reticle" aria-hidden="true">
-                      <span class="reticle-corner rc-tl"></span>
-                      <span class="reticle-corner rc-tr"></span>
-                      <span class="reticle-corner rc-bl"></span>
-                      <span class="reticle-corner rc-br"></span>
-                    </div>
-                  </div>
-                  <p id="devices-scan-status" class="meta-line" hidden>Camera idle</p>
-
-                  <div class="people-qr-actions">
-                    <button type="button" id="btn-devices-toggle-scan" class="btn-primary btn-sm">
-                      Scan QR
-                    </button>
-                    <button type="button" id="btn-devices-upload-qr" class="btn-secondary btn-sm">
-                      Upload QR
-                    </button>
-                    <input type="file" id="devices-qr-file-input" accept="image/*" hidden />
-                  </div>
-
-                  <!-- Answer QR shown after scanning an Offer QR -->
-                  <div id="devices-answer-wrap" class="qr-showcase" hidden>
-                    <p class="meta-line">Have the other person scan this Answer QR:</p>
-                    <div class="qr-frame">
-                      <canvas id="devices-answer-qr-canvas" aria-label="WebRTC Answer QR Code"></canvas>
-                    </div>
-                    <textarea id="devices-answer-code" class="code-box" rows="2" readonly hidden></textarea>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Connected & Saved People -->
-              <div class="glass-card">
-                <div>
-                  <h2 class="card-title">Connected People</h2>
-                  <p class="card-desc">Direct WebRTC connections on this device.</p>
-                </div>
-                <div id="people-rooms-list" class="people-rooms-list"></div>
-              </div>
-            </div>
-          </section>
-
-          <!-- ROUTE: /transfers (Transfer Dashboard) -->
-          <section id="view-transfers" class="route-view" hidden>
-            <div class="page-container">
-              <div class="page-head">
-                <div>
-                  <h1 class="page-title">Transfers</h1>
-                  <p class="page-subtitle">Disk-backed incoming and outgoing file transfers saved locally on your device</p>
-                </div>
                 <button type="button" id="btn-transfers-send" class="btn-primary">
                   <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" stroke-linecap="round" stroke-linejoin="round" />
@@ -476,398 +139,484 @@
                   <span>Send Files</span>
                 </button>
               </div>
-
-              <div class="stats-strip">
-                <div class="stat-tile">
-                  <span class="stat-label">Total Transfers</span>
-                  <strong id="stat-tx-total" class="stat-value">0</strong>
-                </div>
-                <div class="stat-tile">
-                  <span class="stat-label">Active Now</span>
-                  <strong id="stat-tx-active" class="stat-value">0</strong>
-                </div>
-                <div class="stat-tile">
-                  <span class="stat-label">Completed</span>
-                  <strong id="stat-tx-complete" class="stat-value">0</strong>
-                </div>
-                <div class="stat-tile">
-                  <span class="stat-label">Total Volume</span>
-                  <strong id="stat-tx-bytes" class="stat-value">0 B</strong>
-                </div>
-              </div>
-
-              <div class="transfers-toolbar">
-                <div class="segmented" role="tablist" aria-label="Filter transfers" style="overflow-x:auto;max-width:100%">
-                  <button type="button" class="seg-tab is-active" data-tx-filter="all" role="tab">All</button>
-                  <button type="button" class="seg-tab" data-tx-filter="in" role="tab">Incoming</button>
-                  <button type="button" class="seg-tab" data-tx-filter="out" role="tab">Outgoing</button>
-                  <button type="button" class="seg-tab" data-tx-filter="active" role="tab">Active</button>
-                  <button type="button" class="seg-tab" data-tx-filter="complete" role="tab">Completed</button>
-                  <button type="button" class="seg-tab" data-tx-filter="failed" role="tab">Failed</button>
-                </div>
-              </div>
-
-              <div id="transfers-empty" class="empty-state glass-card">
-                <div class="empty-orb-wrap" aria-hidden="true">
-                  <div class="empty-orb-ring"></div>
-                  <div class="empty-orb-core">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke-linecap="round" stroke-linejoin="round" />
-                      <path d="M14 2v6h6" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
-                  </div>
-                </div>
-                <h2 id="transfers-empty-title" class="empty-title">No file transfers yet</h2>
-                <p id="transfers-empty-copy" class="empty-copy">
-                  Share photos, videos, documents, or large archives directly over local Wi-Fi with zero cloud upload limits.
-                </p>
-                <div class="empty-actions">
-                  <button type="button" id="btn-transfers-empty-cta" class="btn-primary btn-sm">Pair a Device</button>
-                </div>
-              </div>
-
-              <div id="transfers-grid" class="transfers-grid" hidden></div>
             </div>
-          </section>
 
-          <!-- ROUTE: /search?q=... (Dedicated Global Search Page) -->
-          <section id="view-search" class="route-view" hidden>
-            <div class="page-container">
-              <div class="page-head">
-                <div>
-                  <h1 class="page-title">Search</h1>
-                  <p class="page-subtitle">Search across saved messages, DMs, users, devices, and file transfers</p>
-                </div>
+            <!-- Drag-and-Drop Send Zone -->
+            <button type="button" id="transfers-dropzone" class="transfer-dropzone">
+              <span class="transfer-dropzone-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </span>
+              <span class="transfer-dropzone-title">Drop files here or tap to send to all connected devices</span>
+              <span id="transfers-dropzone-sub" class="transfer-dropzone-sub">No devices connected yet · Add a device to start transferring</span>
+            </button>
+
+            <!-- Connected Devices Strip -->
+            <div class="ft-strip-wrap">
+              <div class="ft-section-label">Connected Devices</div>
+              <div id="transfers-peers-strip" class="transfer-peers-strip glass-card"></div>
+            </div>
+
+            <!-- Transfer Metrics -->
+            <div class="stats-strip">
+              <div class="stat-tile">
+                <span class="stat-label">Total</span>
+                <strong id="stat-tx-total" class="stat-value">0</strong>
               </div>
-
-              <div class="glass-card">
-                <div class="search-input-bar">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <circle cx="11" cy="11" r="7" />
-                    <path d="M21 21l-4.35-4.35" stroke-linecap="round" />
-                  </svg>
-                  <input type="search" id="page-search-input" placeholder="Search everything in LanBridge..." autocomplete="off" />
-                </div>
-
-                <div class="segmented" role="tablist" aria-label="Search categories" style="overflow-x:auto;max-width:100%">
-                  <button type="button" class="seg-tab is-active" data-search-cat="all" role="tab">All</button>
-                  <button type="button" class="seg-tab" data-search-cat="messages" role="tab">Messages</button>
-                  <button type="button" class="seg-tab" data-search-cat="dms" role="tab">DMs</button>
-                  <button type="button" class="seg-tab" data-search-cat="users" role="tab">Users</button>
-                  <button type="button" class="seg-tab" data-search-cat="devices" role="tab">Devices</button>
-                  <button type="button" class="seg-tab" data-search-cat="files" role="tab">Files</button>
-                </div>
-
-                <div id="page-search-results" class="search-results-list"></div>
+              <div class="stat-tile">
+                <span class="stat-label">Active</span>
+                <strong id="stat-tx-active" class="stat-value">0</strong>
+              </div>
+              <div class="stat-tile">
+                <span class="stat-label">Completed</span>
+                <strong id="stat-tx-complete" class="stat-value">0</strong>
+              </div>
+              <div class="stat-tile">
+                <span class="stat-label">Volume</span>
+                <strong id="stat-tx-bytes" class="stat-value">0 B</strong>
               </div>
             </div>
-          </section>
 
-          <!-- ROUTE: /settings & /settings/:category -->
-          <section id="view-settings" class="route-view" hidden>
-            <div class="page-container">
-              <div class="page-head">
-                <div>
-                  <h1 class="page-title">Settings</h1>
-                  <p class="page-subtitle">Manage your identity, theme, notifications, devices, and local privacy</p>
-                </div>
-              </div>
-
-              <div class="settings-layout">
-                <nav class="settings-nav" aria-label="Settings categories">
-                  <button type="button" class="settings-nav-btn is-active" data-settings-cat="general">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12" stroke-linecap="round" /></svg>
-                    <span>General</span>
-                  </button>
-                  <button type="button" class="settings-nav-btn" data-settings-cat="appearance">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9" /><path d="M12 3a9 9 0 0 0 0 18c1.66 0 2-1 2-2s-1-2 0-3 3-1 3-3a9 9 0 0 0-5-10z" /></svg>
-                    <span>Appearance</span>
-                  </button>
-                  <button type="button" class="settings-nav-btn" data-settings-cat="notifications">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0" stroke-linecap="round" /></svg>
-                    <span>Notifications</span>
-                  </button>
-                  <button type="button" class="settings-nav-btn" data-settings-cat="devices">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="4" width="13" height="10" rx="2" /><rect x="17" y="9" width="5" height="11" rx="1.2" /></svg>
-                    <span>Devices</span>
-                  </button>
-                  <button type="button" class="settings-nav-btn" data-settings-cat="privacy">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" stroke-linejoin="round" /></svg>
-                    <span>Privacy</span>
-                  </button>
-                  <button type="button" class="settings-nav-btn" data-settings-cat="about">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9" /><path d="M12 16v-4M12 8h.01" stroke-linecap="round" /></svg>
-                    <span>About</span>
-                  </button>
-                </nav>
-
-                <div class="settings-content">
-                  <!-- General -->
-                  <div class="settings-panel" data-settings-panel="general">
-                    <div class="glass-card">
-                      <h2 class="card-title">Your Profile</h2>
-                      <div class="settings-profile-layout">
-                        <div class="settings-avatar-col">
-                          <span id="settings-avatar-preview" class="avatar avatar-lg avatar-self">ME</span>
-                          <div class="settings-avatar-actions">
-                            <button type="button" id="btn-settings-upload-avatar" class="btn-secondary btn-xs">Upload Photo</button>
-                            <button type="button" id="btn-settings-remove-avatar" class="btn-ghost btn-xs" hidden>Remove</button>
-                          </div>
-                          <input type="file" id="settings-avatar-input" accept="image/*" hidden />
-                        </div>
-                        <div style="flex:1;min-width:200px;display:flex;flex-direction:column;gap:10px">
-                          <div>
-                            <label class="field-label" for="settings-display-name">Display Name</label>
-                            <input type="text" id="settings-display-name" class="text-input" maxlength="28" placeholder="Alex's iPad" />
-                          </div>
-                          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-                            <div>
-                              <label class="field-label" for="settings-username">Username</label>
-                              <input type="text" id="settings-username" class="text-input" maxlength="24" placeholder="alex_local" />
-                            </div>
-                            <div>
-                              <label class="field-label" for="settings-custom-status">Custom Status</label>
-                              <input type="text" id="settings-custom-status" class="text-input" maxlength="40" placeholder="Online on Wi-Fi" />
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div class="glass-card">
-                      <h2 class="card-title">Chat &amp; Background Keep-Alive</h2>
-                      <label class="pref-row" for="toggle-auto-scroll">
-                        <span>
-                          <span class="pref-title">Auto-scroll chat</span>
-                          <span class="pref-desc">Jump to newest messages automatically</span>
-                        </span>
-                        <input type="checkbox" id="toggle-auto-scroll" class="toggle-input" checked />
-                      </label>
-                      <label class="pref-row" for="toggle-compact-bubbles">
-                        <span>
-                          <span class="pref-title">Compact messages</span>
-                          <span class="pref-desc">Tighter vertical row spacing</span>
-                        </span>
-                        <input type="checkbox" id="toggle-compact-bubbles" class="toggle-input" />
-                      </label>
-                      <label class="pref-row" for="toggle-aos">
-                        <span>
-                          <span class="pref-title">Always On Screen (AOS)</span>
-                          <span class="pref-desc">Keeps your screen and tab awake so QR pairing and connections stay alive</span>
-                        </span>
-                        <input type="checkbox" id="toggle-aos" class="toggle-input" />
-                      </label>
-                      <label class="pref-row" for="toggle-auto-pip">
-                        <span>
-                          <span class="pref-title">Auto PiP on tab or app switch</span>
-                          <span class="pref-desc">Keep miniplayer always on display and float automatically when you leave</span>
-                        </span>
-                        <input type="checkbox" id="toggle-auto-pip" class="toggle-input" checked />
-                      </label>
-                      <label class="pref-row" for="toggle-keepalive-audio">
-                        <span>
-                          <span class="pref-title">Silent keep-alive audio</span>
-                          <span class="pref-desc">Helps keep iPadOS from suspending WebRTC during PiP</span>
-                        </span>
-                        <input type="checkbox" id="toggle-keepalive-audio" class="toggle-input" checked />
-                      </label>
-                      <div class="inline-row">
-                        <button type="button" id="btn-settings-pip" class="btn-secondary btn-sm">Open Floating Miniplayer</button>
-                      </div>
-                    </div>
-
-                    <div class="glass-card">
-                      <h2 class="card-title">Offline PWA Cache</h2>
-                      <dl class="kv-list">
-                        <div class="kv-row"><dt>Service Worker</dt><dd id="settings-sw-status">Checking...</dd></div>
-                        <div class="kv-row"><dt>Network</dt><dd id="settings-network-status">Online</dd></div>
-                        <div class="kv-row"><dt>Wake Lock</dt><dd id="settings-wakelock-status">Idle</dd></div>
-                      </dl>
-                      <div class="inline-row">
-                        <button type="button" id="btn-settings-offline" class="btn-primary btn-sm">Load Offline PWA</button>
-                        <button type="button" id="btn-settings-install" class="btn-secondary btn-sm" hidden>Install App</button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- Appearance -->
-                  <div class="settings-panel" data-settings-panel="appearance" hidden>
-                    <div class="glass-card">
-                      <h2 class="card-title">Theme Mode</h2>
-                      <p class="card-desc">Choose your preferred surface contrast across desktop and mobile.</p>
-                      <div class="theme-cards">
-                        <button type="button" class="theme-card is-active" data-theme-mode="dark">
-                          <strong>Dark</strong>
-                          <span>Pitch-black glassmorphic canvas</span>
-                        </button>
-                        <button type="button" class="theme-card" data-theme-mode="light">
-                          <strong>Light</strong>
-                          <span>Crisp alabaster studio surfaces</span>
-                        </button>
-                        <button type="button" class="theme-card" data-theme-mode="system">
-                          <strong>System</strong>
-                          <span>Follows your OS appearance</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <div class="glass-card">
-                      <h2 class="card-title">Accent Colour</h2>
-                      <p class="card-desc">Updates active navigation, primary buttons, unread badges, focus rings, and progress bars.</p>
-                      <div id="accent-swatches" class="accent-swatches">
-                        <button type="button" class="swatch-btn" data-accent-color="#9ee822" style="background:#9ee822" title="Acid Lime" aria-label="Acid Lime"></button>
-                        <button type="button" class="swatch-btn" data-accent-color="#3b82f6" style="background:#3b82f6" title="Cobalt Blue" aria-label="Cobalt Blue"></button>
-                        <button type="button" class="swatch-btn" data-accent-color="#10b981" style="background:#10b981" title="Emerald" aria-label="Emerald"></button>
-                        <button type="button" class="swatch-btn" data-accent-color="#f59e0b" style="background:#f59e0b" title="Amber" aria-label="Amber"></button>
-                        <button type="button" class="swatch-btn" data-accent-color="#f43f5e" style="background:#f43f5e" title="Rose" aria-label="Rose"></button>
-                        <button type="button" class="swatch-btn" data-accent-color="#6366f1" style="background:#6366f1" title="Indigo" aria-label="Indigo"></button>
-                        <button type="button" class="swatch-btn" data-accent-color="#06b6d4" style="background:#06b6d4" title="Cyan" aria-label="Cyan"></button>
-                        <label class="custom-color-wrap" for="input-custom-accent">
-                          <input type="color" id="input-custom-accent" value="#9ee822" />
-                          <span>Custom</span>
-                        </label>
-                      </div>
-
-                      <div class="appearance-preview">
-                        <div style="display:flex;align-items:center;gap:10px">
-                          <span class="avatar avatar-sm avatar-self">LB</span>
-                          <div>
-                            <div style="font-size:13px;font-weight:700">Live Accent Preview</div>
-                            <div class="meta-line">Applied immediately and saved locally</div>
-                          </div>
-                        </div>
-                        <div class="inline-row">
-                          <span class="unread-badge">3</span>
-                          <button type="button" class="btn-primary btn-xs" id="btn-accent-preview-noop">Primary Action</button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- Notifications -->
-                  <div class="settings-panel" data-settings-panel="notifications" hidden>
-                    <div class="glass-card">
-                      <h2 class="card-title">Notification Preferences</h2>
-                      <label class="pref-row" for="toggle-notif-desktop">
-                        <span>
-                          <span class="pref-title">Desktop notifications</span>
-                          <span id="notif-permission-label" class="pref-desc">Show browser alerts for incoming messages and files</span>
-                        </span>
-                        <input type="checkbox" id="toggle-notif-desktop" class="toggle-input" />
-                      </label>
-                      <label class="pref-row" for="toggle-notif-badges">
-                        <span>
-                          <span class="pref-title">Unread sidebar badges</span>
-                          <span class="pref-desc">Highlight unread message counts on Everyone &amp; DMs</span>
-                        </span>
-                        <input type="checkbox" id="toggle-notif-badges" class="toggle-input" checked />
-                      </label>
-                      <div class="inline-row">
-                        <button type="button" id="btn-request-notif-perm" class="btn-secondary btn-sm">Request Browser Permission</button>
-                      </div>
-                    </div>
-
-                    <div class="glass-card">
-                      <h2 class="card-title">Muted Conversations</h2>
-                      <p class="card-desc">Muted channels and DMs stay silent without sending alerts.</p>
-                      <div id="settings-muted-list" class="muted-copy">No muted conversations.</div>
-                    </div>
-                  </div>
-
-                  <!-- Devices -->
-                  <div class="settings-panel" data-settings-panel="devices" hidden>
-                    <div class="glass-card">
-                      <h2 class="card-title">Local Device &amp; Connection</h2>
-                      <dl class="kv-list">
-                        <div class="kv-row"><dt>Peer ID</dt><dd id="settings-peer-id" class="tabular-nums">—</dd></div>
-                        <div class="kv-row"><dt>Connection Mode</dt><dd id="settings-role-summary">Direct WebRTC P2P</dd></div>
-                        <div class="kv-row"><dt>Connection State</dt><dd id="settings-connection-summary">Standby</dd></div>
-                      </dl>
-                      <div class="inline-row">
-                        <button type="button" id="btn-settings-open-devices" class="btn-primary btn-sm">Open People &amp; QR</button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- Privacy -->
-                  <div class="settings-panel" data-settings-panel="privacy" hidden>
-                    <div class="glass-card">
-                      <h2 class="card-title">Local-First Privacy</h2>
-                      <p class="card-desc">
-                        LanBridge transmits messages and files peer-to-peer over WebRTC DataChannels and persists history strictly in this device's IndexedDB. Nothing is uploaded to cloud storage.
-                      </p>
-                      <dl class="kv-list">
-                        <div class="kv-row"><dt>Local Storage Estimate</dt><dd id="settings-storage-estimate" class="tabular-nums">Calculating...</dd></div>
-                        <div class="kv-row"><dt>Saved Messages</dt><dd id="settings-msg-count" class="tabular-nums">0</dd></div>
-                      </dl>
-                      <div class="inline-row">
-                        <button type="button" id="btn-settings-clear" class="btn-secondary btn-sm">Clear Saved Messages</button>
-                        <button type="button" id="btn-settings-leave" class="btn-danger btn-sm">Disconnect &amp; Clear Peers</button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- About -->
-                  <div class="settings-panel" data-settings-panel="about" hidden>
-                    <div class="glass-card">
-                      <h2 class="card-title">LanBridge</h2>
-                      <p class="card-desc">
-                        Equal-peer local Wi-Fi messaging and disk-backed file transfer PWA with permanent static Room QR codes, offline two-way direct WebRTC handshake, and iPadOS Picture-in-Picture keep-alive.
-                      </p>
-                      <dl class="kv-list">
-                        <div class="kv-row"><dt>Global Search</dt><dd><code>Ctrl + K</code></dd></div>
-                        <div class="kv-row"><dt>Send Message</dt><dd><code>Enter</code> (<code>Shift + Enter</code> newline)</dd></div>
-                        <div class="kv-row"><dt>Close Dialogs / Menus</dt><dd><code>Esc</code></dd></div>
-                        <div class="kv-row"><dt>Transport</dt><dd>WebRTC SCTP DataChannel (Encrypted)</dd></div>
-                      </dl>
-                    </div>
-                  </div>
-                </div>
+            <!-- Transfers Filter & List -->
+            <div class="transfers-toolbar">
+              <h2 class="ft-section-heading">Transfers</h2>
+              <div class="segmented" role="tablist" aria-label="Filter transfers" style="overflow-x:auto;max-width:100%">
+                <button type="button" class="seg-tab is-active" data-tx-filter="all" role="tab">All</button>
+                <button type="button" class="seg-tab" data-tx-filter="in" role="tab">Incoming</button>
+                <button type="button" class="seg-tab" data-tx-filter="out" role="tab">Outgoing</button>
+                <button type="button" class="seg-tab" data-tx-filter="active" role="tab">Active</button>
+                <button type="button" class="seg-tab" data-tx-filter="complete" role="tab">Completed</button>
+                <button type="button" class="seg-tab" data-tx-filter="failed" role="tab">Failed</button>
               </div>
             </div>
-          </section>
 
-          <!-- ROUTE: 404 Fallback -->
-          <section id="view-notfound" class="route-view" hidden>
-            <div class="empty-state">
+            <div id="transfers-empty" class="empty-state glass-card">
               <div class="empty-orb-wrap" aria-hidden="true">
+                <div class="empty-orb-ring"></div>
                 <div class="empty-orb-core">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-                    <circle cx="12" cy="12" r="9" />
-                    <path d="M9 9h.01M15 9h.01M9 16c1.5-1.3 4.5-1.3 6 0" stroke-linecap="round" />
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke-linecap="round" stroke-linejoin="round" />
+                    <path d="M14 2v6h6" stroke-linecap="round" stroke-linejoin="round" />
                   </svg>
                 </div>
               </div>
-              <h1 class="empty-title">Page not found</h1>
-              <p class="empty-copy">That LanBridge route does not exist. Jump back to Everyone chat or add people.</p>
+              <h2 id="transfers-empty-title" class="empty-title">No transfers yet</h2>
+              <p id="transfers-empty-copy" class="empty-copy">
+                Pair a device by QR, then drop photos, videos, or huge files to send directly over Wi-Fi with zero cloud limits.
+              </p>
               <div class="empty-actions">
-                <button type="button" class="btn-primary" data-route="/">Back to Everyone</button>
-                <button type="button" class="btn-secondary" data-route="/people">Open People</button>
+                <button type="button" id="btn-transfers-empty-cta" class="btn-primary btn-sm">Add Device</button>
               </div>
             </div>
-          </section>
-        </main>
-      </div>
+
+            <div id="transfers-grid" class="transfers-grid" hidden></div>
+          </div>
+        </section>
+
+        <!-- ROUTE: /people & /devices (Direct WebRTC QR Device Pairing) -->
+        <section id="view-devices" class="route-view" hidden>
+          <div class="page-container ft-container">
+            <div class="page-head">
+              <div>
+                <h1 class="page-title">Devices</h1>
+                <p class="page-subtitle">Pair nearby devices directly over local Wi-Fi using WebRTC QR codes</p>
+              </div>
+            </div>
+
+            <div class="devices-grid">
+              <!-- Card 1: Create Offer QR & Scan Answer QR -->
+              <div class="glass-card">
+                <div>
+                  <h2 class="card-title">Share My QR</h2>
+                  <p class="card-desc">1. Generate your WebRTC QR for the other device to scan. 2. Then scan their Answer QR back.</p>
+                </div>
+
+                <div id="people-offer-idle" class="qr-showcase">
+                  <p class="muted-copy">Ready to start a direct peer-to-peer connection.</p>
+                  <button type="button" id="btn-people-show-qr" class="btn-primary btn-sm">
+                    Show My QR
+                  </button>
+                </div>
+
+                <div id="people-offer-loading" class="qr-showcase" hidden>
+                  <p class="muted-copy">Generating WebRTC QR code...</p>
+                </div>
+
+                <div id="people-offer-ready" class="qr-showcase" hidden>
+                  <div class="qr-frame">
+                    <canvas id="people-offer-qr-canvas" aria-label="WebRTC Offer QR Code"></canvas>
+                  </div>
+                  <p id="people-offer-meta" class="meta-line tabular-nums">Have the other device scan this QR</p>
+                  <p id="people-offer-ice-warning" class="meta-line" style="color:var(--status-warn)" hidden>
+                    Only mDNS .local candidates found. Allow camera permission on both devices if connection stalls.
+                  </p>
+                  <div class="people-qr-actions">
+                    <button type="button" id="btn-people-scan-answer" class="btn-primary btn-sm">
+                      Scan Answer QR
+                    </button>
+                    <button type="button" id="btn-people-upload-answer" class="btn-secondary btn-sm">
+                      Upload Answer
+                    </button>
+                    <button type="button" id="btn-people-regen-qr" class="btn-ghost btn-sm">
+                      New QR
+                    </button>
+                    <input type="file" id="people-answer-file-input" accept="image/*" hidden />
+                  </div>
+                </div>
+              </div>
+
+              <!-- Card 2: Scan Offer QR & Show Answer QR -->
+              <div class="glass-card">
+                <div>
+                  <h2 class="card-title">Scan a QR</h2>
+                  <p class="card-desc">Scan another device's WebRTC QR code to connect directly and show your Answer QR.</p>
+                </div>
+
+                <div class="video-viewport" id="devices-scanner-box" hidden>
+                  <video id="devices-scan-video" playsinline webkit-playsinline autoplay muted></video>
+                  <div class="scan-reticle" aria-hidden="true">
+                    <span class="reticle-corner rc-tl"></span>
+                    <span class="reticle-corner rc-tr"></span>
+                    <span class="reticle-corner rc-bl"></span>
+                    <span class="reticle-corner rc-br"></span>
+                  </div>
+                </div>
+                <p id="devices-scan-status" class="meta-line" hidden>Camera idle</p>
+
+                <div class="people-qr-actions">
+                  <button type="button" id="btn-devices-toggle-scan" class="btn-primary btn-sm">
+                    Scan QR
+                  </button>
+                  <button type="button" id="btn-devices-upload-qr" class="btn-secondary btn-sm">
+                    Upload QR
+                  </button>
+                  <input type="file" id="devices-qr-file-input" accept="image/*" hidden />
+                </div>
+
+                <!-- Answer QR shown after scanning an Offer QR -->
+                <div id="devices-answer-wrap" class="qr-showcase" hidden>
+                  <p class="meta-line">Have the other device scan this Answer QR:</p>
+                  <div class="qr-frame">
+                    <canvas id="devices-answer-qr-canvas" aria-label="WebRTC Answer QR Code"></canvas>
+                  </div>
+                  <textarea id="devices-answer-code" class="code-box" rows="2" readonly hidden></textarea>
+                </div>
+              </div>
+            </div>
+
+            <!-- Connected & Saved Devices -->
+            <div class="glass-card">
+              <div>
+                <h2 class="card-title">Paired Devices</h2>
+                <p class="card-desc">Files sent from Transfer go automatically to every connected device.</p>
+              </div>
+              <div id="people-rooms-list" class="people-rooms-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ROUTE: /search?q=... (Files & Devices Search) -->
+        <section id="view-search" class="route-view" hidden>
+          <div class="page-container ft-container">
+            <div class="page-head">
+              <div>
+                <h1 class="page-title">Search</h1>
+                <p class="page-subtitle">Find saved files and paired devices</p>
+              </div>
+            </div>
+
+            <div class="glass-card">
+              <div class="search-input-bar">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="M21 21l-4.35-4.35" stroke-linecap="round" />
+                </svg>
+                <input type="search" id="page-search-input" placeholder="Search files or devices..." autocomplete="off" />
+              </div>
+
+              <div class="segmented" role="tablist" aria-label="Search categories" style="overflow-x:auto;max-width:100%">
+                <button type="button" class="seg-tab is-active" data-search-cat="all" role="tab">All</button>
+                <button type="button" class="seg-tab" data-search-cat="files" role="tab">Files</button>
+                <button type="button" class="seg-tab" data-search-cat="devices" role="tab">Devices</button>
+              </div>
+
+              <div id="page-search-results" class="search-results-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ROUTE: /settings & /settings/:category -->
+        <section id="view-settings" class="route-view" hidden>
+          <div class="page-container ft-container">
+            <div class="page-head">
+              <div>
+                <h1 class="page-title">Settings</h1>
+                <p class="page-subtitle">Device name, keep-alive, theme, notifications, and local storage</p>
+              </div>
+            </div>
+
+            <div class="settings-layout">
+              <nav class="settings-nav" aria-label="Settings categories">
+                <button type="button" class="settings-nav-btn is-active" data-settings-cat="general">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12" stroke-linecap="round" /></svg>
+                  <span>General</span>
+                </button>
+                <button type="button" class="settings-nav-btn" data-settings-cat="appearance">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9" /><path d="M12 3a9 9 0 0 0 0 18c1.66 0 2-1 2-2s-1-2 0-3 3-1 3-3a9 9 0 0 0-5-10z" /></svg>
+                  <span>Appearance</span>
+                </button>
+                <button type="button" class="settings-nav-btn" data-settings-cat="notifications">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0" stroke-linecap="round" /></svg>
+                  <span>Notifications</span>
+                </button>
+                <button type="button" class="settings-nav-btn" data-settings-cat="devices">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="4" width="13" height="10" rx="2" /><rect x="17" y="9" width="5" height="11" rx="1.2" /></svg>
+                  <span>Connection</span>
+                </button>
+                <button type="button" class="settings-nav-btn" data-settings-cat="privacy">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" stroke-linejoin="round" /></svg>
+                  <span>Storage</span>
+                </button>
+                <button type="button" class="settings-nav-btn" data-settings-cat="about">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9" /><path d="M12 16v-4M12 8h.01" stroke-linecap="round" /></svg>
+                  <span>About</span>
+                </button>
+              </nav>
+
+              <div class="settings-content">
+                <!-- General -->
+                <div class="settings-panel" data-settings-panel="general">
+                  <div class="glass-card">
+                    <h2 class="card-title">This Device</h2>
+                    <p class="card-desc">Name shown to other devices when you pair or transfer files.</p>
+                    <div>
+                      <label class="field-label" for="settings-display-name">Device Name</label>
+                      <input type="text" id="settings-display-name" class="text-input" maxlength="28" placeholder="Alex's iPad" />
+                    </div>
+                  </div>
+
+                  <div class="glass-card">
+                    <h2 class="card-title">Background Keep-Alive</h2>
+                    <label class="pref-row" for="toggle-aos">
+                      <span>
+                        <span class="pref-title">Always On Screen (AOS)</span>
+                        <span class="pref-desc">Keeps your screen and tab awake during large transfers and QR pairing</span>
+                      </span>
+                      <input type="checkbox" id="toggle-aos" class="toggle-input" />
+                    </label>
+                    <label class="pref-row" for="toggle-auto-pip">
+                      <span>
+                        <span class="pref-title">Auto PiP on tab or app switch</span>
+                        <span class="pref-desc">Keep miniplayer floating when you switch away during a transfer</span>
+                      </span>
+                      <input type="checkbox" id="toggle-auto-pip" class="toggle-input" checked />
+                    </label>
+                    <label class="pref-row" for="toggle-keepalive-audio">
+                      <span>
+                        <span class="pref-title">Silent keep-alive audio</span>
+                        <span class="pref-desc">Helps keep iPadOS from suspending WebRTC during PiP</span>
+                      </span>
+                      <input type="checkbox" id="toggle-keepalive-audio" class="toggle-input" checked />
+                    </label>
+                    <div class="inline-row">
+                      <button type="button" id="btn-settings-pip" class="btn-secondary btn-sm">Open Floating Miniplayer</button>
+                    </div>
+                  </div>
+
+                  <div class="glass-card">
+                    <h2 class="card-title">Offline PWA Cache</h2>
+                    <dl class="kv-list">
+                      <div class="kv-row"><dt>Service Worker</dt><dd id="settings-sw-status">Checking...</dd></div>
+                      <div class="kv-row"><dt>Network</dt><dd id="settings-network-status">Online</dd></div>
+                      <div class="kv-row"><dt>Wake Lock</dt><dd id="settings-wakelock-status">Idle</dd></div>
+                    </dl>
+                    <div class="inline-row">
+                      <button type="button" id="btn-settings-offline" class="btn-primary btn-sm">Load Offline PWA</button>
+                      <button type="button" id="btn-settings-install" class="btn-secondary btn-sm" hidden>Install App</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Appearance -->
+                <div class="settings-panel" data-settings-panel="appearance" hidden>
+                  <div class="glass-card">
+                    <h2 class="card-title">Theme Mode</h2>
+                    <p class="card-desc">Choose your preferred surface contrast across desktop and mobile.</p>
+                    <div class="theme-cards">
+                      <button type="button" class="theme-card is-active" data-theme-mode="dark">
+                        <strong>Dark</strong>
+                        <span>Pitch-black glassmorphic canvas</span>
+                      </button>
+                      <button type="button" class="theme-card" data-theme-mode="light">
+                        <strong>Light</strong>
+                        <span>Crisp alabaster studio surfaces</span>
+                      </button>
+                      <button type="button" class="theme-card" data-theme-mode="system">
+                        <strong>System</strong>
+                        <span>Follows your OS appearance</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="glass-card">
+                    <h2 class="card-title">Accent Colour</h2>
+                    <p class="card-desc">Updates active tabs, primary buttons, focus rings, and transfer progress bars.</p>
+                    <div id="accent-swatches" class="accent-swatches">
+                      <button type="button" class="swatch-btn" data-accent-color="#9ee822" style="background:#9ee822" title="Acid Lime" aria-label="Acid Lime"></button>
+                      <button type="button" class="swatch-btn" data-accent-color="#3b82f6" style="background:#3b82f6" title="Cobalt Blue" aria-label="Cobalt Blue"></button>
+                      <button type="button" class="swatch-btn" data-accent-color="#10b981" style="background:#10b981" title="Emerald" aria-label="Emerald"></button>
+                      <button type="button" class="swatch-btn" data-accent-color="#f59e0b" style="background:#f59e0b" title="Amber" aria-label="Amber"></button>
+                      <button type="button" class="swatch-btn" data-accent-color="#f43f5e" style="background:#f43f5e" title="Rose" aria-label="Rose"></button>
+                      <button type="button" class="swatch-btn" data-accent-color="#6366f1" style="background:#6366f1" title="Indigo" aria-label="Indigo"></button>
+                      <button type="button" class="swatch-btn" data-accent-color="#06b6d4" style="background:#06b6d4" title="Cyan" aria-label="Cyan"></button>
+                      <label class="custom-color-wrap" for="input-custom-accent">
+                        <input type="color" id="input-custom-accent" value="#9ee822" />
+                        <span>Custom</span>
+                      </label>
+                    </div>
+
+                    <div class="appearance-preview">
+                      <div>
+                        <div style="font-size:13px;font-weight:700">Live Accent Preview</div>
+                        <div class="meta-line">Applied immediately and saved locally</div>
+                      </div>
+                      <button type="button" class="btn-primary btn-xs" id="btn-accent-preview-noop">Send Files</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Notifications -->
+                <div class="settings-panel" data-settings-panel="notifications" hidden>
+                  <div class="glass-card">
+                    <h2 class="card-title">Transfer Alerts</h2>
+                    <label class="pref-row" for="toggle-notif-desktop">
+                      <span>
+                        <span class="pref-title">Browser notifications</span>
+                        <span id="notif-permission-label" class="pref-desc">Show alerts when files finish or devices connect</span>
+                      </span>
+                      <input type="checkbox" id="toggle-notif-desktop" class="toggle-input" />
+                    </label>
+                    <div class="inline-row">
+                      <button type="button" id="btn-request-notif-perm" class="btn-secondary btn-sm">Request Browser Permission</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Connection -->
+                <div class="settings-panel" data-settings-panel="devices" hidden>
+                  <div class="glass-card">
+                    <h2 class="card-title">Local Device &amp; Connection</h2>
+                    <dl class="kv-list">
+                      <div class="kv-row"><dt>Device ID</dt><dd id="settings-peer-id" class="tabular-nums">—</dd></div>
+                      <div class="kv-row"><dt>Mode</dt><dd id="settings-role-summary">Direct WebRTC P2P</dd></div>
+                      <div class="kv-row"><dt>Status</dt><dd id="settings-connection-summary">Standby</dd></div>
+                    </dl>
+                    <div class="inline-row">
+                      <button type="button" id="btn-settings-open-devices" class="btn-primary btn-sm">Open Devices &amp; QR</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Storage -->
+                <div class="settings-panel" data-settings-panel="privacy" hidden>
+                  <div class="glass-card">
+                    <h2 class="card-title">Local Storage &amp; Privacy</h2>
+                    <p class="card-desc">
+                      LanBridge transfers files directly peer-to-peer over WebRTC and saves received files strictly on this device. Nothing is uploaded to any cloud server.
+                    </p>
+                    <dl class="kv-list">
+                      <div class="kv-row"><dt>Local Storage Used</dt><dd id="settings-storage-estimate" class="tabular-nums">Calculating...</dd></div>
+                      <div class="kv-row"><dt>Saved Transfer Records</dt><dd id="settings-msg-count" class="tabular-nums">0</dd></div>
+                    </dl>
+                    <div class="inline-row">
+                      <button type="button" id="btn-settings-clear" class="btn-secondary btn-sm">Clear Saved Transfers</button>
+                      <button type="button" id="btn-settings-leave" class="btn-danger btn-sm">Disconnect &amp; Clear Devices</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- About -->
+                <div class="settings-panel" data-settings-panel="about" hidden>
+                  <div class="glass-card">
+                    <h2 class="card-title">LanBridge</h2>
+                    <p class="card-desc">
+                      Direct peer-to-peer local Wi-Fi file transfer PWA with WebRTC QR pairing, disk-backed OPFS/IndexedDB storage, multi-device broadcasting, and keep-alive controls.
+                    </p>
+                    <dl class="kv-list">
+                      <div class="kv-row"><dt>Search</dt><dd><code>Ctrl + K</code></dd></div>
+                      <div class="kv-row"><dt>Close Dialogs</dt><dd><code>Esc</code></dd></div>
+                      <div class="kv-row"><dt>Transport</dt><dd>WebRTC SCTP DataChannel (Encrypted)</dd></div>
+                    </dl>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ROUTE: 404 Fallback -->
+        <section id="view-notfound" class="route-view" hidden>
+          <div class="empty-state">
+            <div class="empty-orb-wrap" aria-hidden="true">
+              <div class="empty-orb-core">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M9 9h.01M15 9h.01M9 16c1.5-1.3 4.5-1.3 6 0" stroke-linecap="round" />
+                </svg>
+              </div>
+            </div>
+            <h1 class="empty-title">Page not found</h1>
+            <p class="empty-copy">That route does not exist. Jump back to File Transfer or pair a device.</p>
+            <div class="empty-actions">
+              <button type="button" class="btn-primary" data-route="/">Back to Transfer</button>
+              <button type="button" class="btn-secondary" data-route="/people">Open Devices</button>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Mobile Bottom Tab Bar -->
+      <nav class="ft-bottom-nav" aria-label="Mobile navigation">
+        <button type="button" class="ft-bottom-btn is-active" data-route="/" data-ft-tab="transfers">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M7 10l5-5 5 5M12 5v10" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke-linecap="round" />
+          </svg>
+          <span>Transfer</span>
+        </button>
+        <button type="button" class="ft-bottom-btn" data-route="/people" data-ft-tab="devices">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="2" y="4" width="13" height="10" rx="2" />
+            <rect x="17" y="9" width="5" height="11" rx="1.2" />
+          </svg>
+          <span>Devices</span>
+        </button>
+        <button type="button" class="ft-bottom-btn" data-route="/settings" data-ft-tab="settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>Settings</span>
+        </button>
+      </nav>
 
       <!-- GLOBAL SEARCH MODAL (Ctrl+K) -->
       <div id="search-modal" class="modal-backdrop" hidden>
-        <div class="modal-card modal-card-lg" role="dialog" aria-modal="true" aria-label="Global search">
+        <div class="modal-card modal-card-lg" role="dialog" aria-modal="true" aria-label="Search files and devices">
           <div class="search-input-bar">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="11" cy="11" r="7" />
               <path d="M21 21l-4.35-4.35" stroke-linecap="round" />
             </svg>
-            <input type="search" id="modal-search-input" placeholder="Search messages, users, devices, files..." autocomplete="off" />
+            <input type="search" id="modal-search-input" placeholder="Search files or devices..." autocomplete="off" />
             <button type="button" id="btn-close-search-modal" class="btn-ghost btn-xs">Esc</button>
           </div>
           <div class="inline-row" style="justify-content:space-between">
             <div class="segmented" role="tablist" aria-label="Filter search results" style="overflow-x:auto">
               <button type="button" class="seg-tab is-active" data-modal-search-cat="all" role="tab">All</button>
-              <button type="button" class="seg-tab" data-modal-search-cat="messages" role="tab">Messages</button>
-              <button type="button" class="seg-tab" data-modal-search-cat="dms" role="tab">DMs</button>
-              <button type="button" class="seg-tab" data-modal-search-cat="users" role="tab">Users</button>
-              <button type="button" class="seg-tab" data-modal-search-cat="devices" role="tab">Devices</button>
               <button type="button" class="seg-tab" data-modal-search-cat="files" role="tab">Files</button>
+              <button type="button" class="seg-tab" data-modal-search-cat="devices" role="tab">Devices</button>
             </div>
             <button type="button" id="btn-search-open-full" class="link-btn">Open full page</button>
           </div>
@@ -918,7 +667,7 @@
               <div>
                 <label class="field-label" for="host-answer-paste">Paste Answer Code</label>
                 <textarea id="host-answer-paste" class="code-box" rows="3" placeholder="Paste LB1:... answer code"></textarea>
-                <button type="button" id="btn-host-apply-paste" class="btn-primary btn-sm" style="margin-top:6px">Connect Peer</button>
+                <button type="button" id="btn-host-apply-paste" class="btn-primary btn-sm" style="margin-top:6px">Connect Device</button>
               </div>
             </div>
           </div>
@@ -958,45 +707,69 @@
         </div>
       </div>
 
-      <!-- Profile Popover -->
-      <div id="profile-popover" class="floating-popover" hidden role="dialog" aria-label="User profile"></div>
-
-      <!-- Emoji Picker Popover -->
-      <div id="emoji-popover" class="floating-popover emoji-popover" hidden role="dialog" aria-label="Emoji picker"></div>
-
       <!-- Notifications Panel Popover -->
       <div id="notif-popover" class="floating-popover" hidden role="dialog" aria-label="Notifications" style="width:320px">
         <div style="display:flex;align-items:center;justify-content:space-between">
           <strong style="font-size:13.5px">Notifications</strong>
           <button type="button" id="btn-clear-notifs" class="link-btn">Clear all</button>
         </div>
-        <div id="notif-list" class="notif-list"></div>
+        <div id="notif-list" style="display:flex;flex-direction:column;gap:6px;max-height:300px;overflow-y:auto"></div>
       </div>
 
-      <!-- Message Right-Click / Long-Press Context Menu -->
-      <div id="context-menu" class="context-menu" hidden role="menu"></div>
-
-      <!-- Floating Keep-Alive Miniplayer (Always-on HUD & iPadOS Picture-in-Picture) -->
-      <aside id="keepalive-miniplayer" class="miniplayer-dock" aria-label="Floating connection miniplayer" hidden>
-        <canvas id="pip-canvas" width="320" height="180" class="sr-only" aria-hidden="true"></canvas>
+      <!-- Floating Keep-Alive Miniplayer -->
+      <div id="keepalive-miniplayer" class="miniplayer-dock" hidden aria-label="Keep-Alive Miniplayer">
         <div class="miniplayer-video-wrap">
-          <video id="pip-video" class="miniplayer-video" playsinline webkit-playsinline muted autoplay autopictureinpicture></video>
+          <video id="pip-video" class="miniplayer-video" playsinline webkit-playsinline autoplay muted></video>
         </div>
         <div class="miniplayer-meta">
           <span id="miniplayer-room-label" class="miniplayer-room">Direct P2P</span>
-          <span id="miniplayer-status-label" class="miniplayer-status tabular-nums">Standby</span>
+          <span id="miniplayer-status-label" class="miniplayer-status">0 connected</span>
         </div>
         <div class="miniplayer-actions">
-          <button type="button" id="btn-pip-toggle" class="btn-primary btn-xs" title="Pop out Picture-in-Picture over other apps">Float</button>
-          <button type="button" id="btn-miniplayer-close" class="btn-icon" style="width:28px;height:28px" aria-label="Hide miniplayer">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <button type="button" id="btn-pip-toggle" class="btn-secondary btn-xs">Float</button>
+          <button type="button" id="btn-miniplayer-close" class="btn-icon" style="width:26px;height:26px" aria-label="Close miniplayer">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round" />
             </svg>
           </button>
         </div>
-      </aside>
+      </div>
 
+      <canvas id="pip-canvas" width="320" height="180" hidden></canvas>
       <div id="toast-banner" class="toast-banner" role="status" aria-live="polite" hidden></div>
+
+      <!-- Unrendered compat stubs keeping existing JS event bindings intact without exposing any chat/profile UI -->
+      <div hidden aria-hidden="true">
+        <aside id="app-sidebar"></aside>
+        <button id="btn-open-sidebar"></button><button id="btn-close-sidebar"></button>
+        <button id="sidebar-room-card"></button><span id="sidebar-room-name"></span>
+        <button id="btn-toggle-channels-sec"></button><div id="sidebar-channels-body"></div>
+        <button id="nav-everyone"></button><span id="nav-everyone-sub"></span><span id="unread-everyone"></span>
+        <button id="btn-toggle-dms-sec"></button><button id="btn-sidebar-new-dm"></button><div id="sidebar-dms-body"></div>
+        <button id="btn-self-profile"></button>
+        <span id="dock-self-avatar"></span><span id="dock-self-initials"></span>
+        <span id="dock-self-name"></span><span id="dock-self-status"></span>
+        <section id="view-chat"></section><div id="chat-layout"></div>
+        <button id="btn-chat-back-mobile"></button><h2 id="chat-title"></h2><span id="chat-subtitle"></span>
+        <button id="btn-filter-all"></button><button id="btn-filter-files"></button>
+        <button id="btn-mute-convo"></button><svg id="icon-mute-convo"></svg>
+        <button id="btn-toggle-members"></button><div id="chat-feed-wrap"></div>
+        <div id="chat-empty-state"></div><h2 id="chat-empty-title"></h2><p id="chat-empty-copy">
+        </p><div id="chat-empty-actions"></div><button id="btn-empty-pair-qr"></button>
+        <div id="chat-messages"></div><div id="drag-overlay"></div>
+        <div id="composer-shell"></div><div id="reply-banner"></div>
+        <strong id="reply-banner-author"></strong><span id="reply-banner-snippet"></span>
+        <button id="btn-cancel-reply"></button><button id="btn-attach-file"></button>
+        <textarea id="composer-input"></textarea><button id="btn-emoji-picker"></button><button id="btn-send-msg"></button>
+        <aside id="members-panel"></aside><button id="btn-close-members-mobile"></button>
+        <div id="members-list"></div><button id="btn-members-add-user"></button>
+        <span id="settings-avatar-preview"></span><button id="btn-settings-upload-avatar"></button>
+        <button id="btn-settings-remove-avatar"></button><input type="file" id="settings-avatar-input" />
+        <input type="text" id="settings-username" /><input type="text" id="settings-custom-status" />
+        <input type="checkbox" id="toggle-auto-scroll" /><input type="checkbox" id="toggle-compact-bubbles" />
+        <input type="checkbox" id="toggle-notif-badges" /><div id="settings-muted-list"></div>
+        <div id="profile-popover"></div><div id="emoji-popover"></div><div id="context-menu"></div>
+      </div>
     </div>
   </body>
 </html>
