@@ -40,6 +40,7 @@
   const FILE_BUFFER_HIGH_WATER = 131072;
   const FILE_BUFFER_LOW_WATER = 32768;
   const CHUNK_FLUSH_BATCH = 32;
+  const LARGE_FILE_CHUNK_STORAGE_BYTES = 25 * 1024 * 1024;
   const MAX_INLINE_PREVIEW_BYTES = 12 * 1024 * 1024;
   const SIGNAL_POLL_FAST_MS = 2000;
   const SIGNAL_POLL_IDLE_MS = 5000;
@@ -119,6 +120,7 @@
     outgoingFileQueue: [],
     isSendingFile: false,
     previewUrls: new Map(),
+    liveFileBlobs: new Map(), // uid -> Blob/File (session fallback if IDB quota is full)
     progressThrottleTimers: new Map(),
     transferSpeeds: new Map(), // uid -> { lastBytes, lastTs, bps }
 
@@ -328,26 +330,98 @@
         const tx = db.transaction(storeName, 'readwrite');
         tx.objectStore(storeName).put(value);
         tx.oncomplete = () => resolve(true);
-        tx.onerror = () => reject(tx.error);
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB write aborted'));
       });
     } catch (_err) {
       return false;
     }
   }
 
-  async function idbPutBatch(storeName, items) {
-    if (!items || items.length === 0) return true;
+  async function idbPutDetailed(storeName, value) {
     try {
       const db = await openDatabase();
-      return await new Promise((resolve, reject) => {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readwrite');
+        tx.objectStore(storeName).put(value);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB write aborted'));
+      });
+      return { ok: true, errorName: '' };
+    } catch (err) {
+      return { ok: false, errorName: (err && err.name) || 'WriteError' };
+    }
+  }
+
+  async function idbPutBatch(storeName, items) {
+    if (!items || items.length === 0) return { ok: true, errorName: '' };
+    try {
+      const db = await openDatabase();
+      await new Promise((resolve, reject) => {
         const tx = db.transaction(storeName, 'readwrite');
         const store = tx.objectStore(storeName);
         for (let i = 0; i < items.length; i++) store.put(items[i]);
         tx.oncomplete = () => resolve(true);
-        tx.onerror = () => reject(tx.error);
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB batch write failed'));
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB batch write aborted'));
       });
+      return { ok: true, errorName: '' };
+    } catch (err) {
+      return { ok: false, errorName: (err && err.name) || 'WriteError' };
+    }
+  }
+
+  async function idbReadTransferBlob(transferKey, mime) {
+    if (!transferKey) return null;
+    try {
+      const db = await openDatabase();
+      const prefix = `${transferKey}:`;
+      const parts = [];
+      let subParts = [];
+      let foundCount = 0;
+
+      // Primary key range scan reads zero-padded keys in exact numeric order with low peak RAM
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('chunks', 'readonly');
+        const range = IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+        const req = tx.objectStore('chunks').openCursor(range);
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (cursor) {
+            const val = cursor.value;
+            if (val && val.data) {
+              subParts.push(val.data);
+              foundCount++;
+              if (subParts.length >= 64) {
+                parts.push(new Blob(subParts));
+                subParts = [];
+              }
+            }
+            cursor.continue();
+          }
+        };
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+
+      if (subParts.length > 0) {
+        parts.push(new Blob(subParts));
+        subParts = [];
+      }
+
+      if (foundCount > 0) {
+        return new Blob(parts, { type: mime || 'application/octet-stream' });
+      }
+
+      // Fallback for any older unpadded chunk keys
+      const storedChunks = await idbGetAllByIndex('chunks', 'by_transfer', transferKey);
+      if (!storedChunks.length) return null;
+      storedChunks.sort((a, b) => a.idx - b.idx);
+      return new Blob(storedChunks.map((c) => c.data), { type: mime || 'application/octet-stream' });
     } catch (_err) {
-      return false;
+      return null;
     }
   }
 
@@ -480,10 +554,11 @@
   }
 
   async function persistFileBlob(uid, blob, meta) {
-    if (!uid || !blob) return;
-    await idbPut('files', {
+    if (!uid || !blob) return { ok: false, errorName: 'EmptyBlob' };
+    return idbPutDetailed('files', {
       uid,
       roomId: state.roomId,
+      storage: 'blob',
       blob,
       name: meta.name || 'file',
       mime: meta.mime || 'application/octet-stream',
@@ -492,12 +567,33 @@
     });
   }
 
+  async function persistChunkedFileManifest(uid, transferKey, meta) {
+    if (!uid || !transferKey) return { ok: false, errorName: 'InvalidManifest' };
+    return idbPutDetailed('files', {
+      uid,
+      roomId: state.roomId,
+      storage: 'chunks',
+      transferKey,
+      name: meta.name || 'file',
+      mime: meta.mime || 'application/octet-stream',
+      size: Number(meta.size) || 0,
+      chunkCount: Number(meta.chunkCount) || 0,
+      updatedAt: Date.now(),
+    });
+  }
+
   async function clearRoomStorage(roomId) {
     if (!roomId) return;
     const msgs = await idbGetAllByIndex('messages', 'by_room', roomId);
     for (let i = 0; i < msgs.length; i++) {
-      await idbDelete('messages', msgs[i].uid);
-      await idbDelete('files', msgs[i].uid);
+      const uid = msgs[i].uid;
+      state.liveFileBlobs.delete(uid);
+      const fileRec = await idbGet('files', uid);
+      if (fileRec && fileRec.storage === 'chunks' && fileRec.transferKey) {
+        await idbDeleteByIndex('chunks', 'by_transfer', fileRec.transferKey);
+      }
+      await idbDelete('messages', uid);
+      await idbDelete('files', uid);
     }
   }
 
@@ -2229,7 +2325,11 @@
       channel.addEventListener('bufferedamountlow', onLow);
       channel.addEventListener('close', onClose);
       const poll = setInterval(onLow, 40);
-      const timeout = setTimeout(() => { cleanup(); resolve(); }, 15000);
+      const timeout = setTimeout(() => {
+        cleanup();
+        if (!channel || channel.readyState !== 'open') reject(new Error('Channel closed'));
+        else resolve();
+      }, 30000);
     });
   }
 
@@ -3707,23 +3807,40 @@
       transferred: 0, complete: false, failed: false, blobUrl: null, timestamp: ts, bytes: Number(packet.size) || 0,
     });
     fromSlot.incomingFiles.set(packet.seq, {
-      msg, transferKey: `${fromSlot.id}:${packet.seq}:${ts}`, chunkIndex: 0, bufferBatch: [], flushPromise: Promise.resolve(),
+      msg,
+      transferKey: `${fromSlot.id}:${packet.seq}:${ts}`,
+      chunkIndex: 0,
+      receivedBytes: 0,
+      expectedSize: Number(packet.size) || 0,
+      bufferBatch: [],
+      flushPromise: Promise.resolve(),
+      writeFailed: false,
+      writeError: '',
     });
     renderSidebar();
   }
 
   function handleIncomingFileChunk(fromSlot, seq, payload) {
     const rec = fromSlot.incomingFiles.get(seq);
-    if (!rec || rec.msg.failed) return;
+    if (!rec || rec.msg.failed || rec.writeFailed) return;
     const copy = new Uint8Array(payload.byteLength);
     copy.set(payload);
     const idx = rec.chunkIndex++;
-    rec.bufferBatch.push({ id: `${rec.transferKey}:${idx}`, transferKey: rec.transferKey, idx, data: copy.buffer });
-    rec.msg.transferred += payload.byteLength;
+    const paddedIdx = String(idx).padStart(8, '0');
+    rec.receivedBytes += payload.byteLength;
+    rec.bufferBatch.push({ id: `${rec.transferKey}:${paddedIdx}`, transferKey: rec.transferKey, idx, data: copy.buffer });
+    rec.msg.transferred = rec.receivedBytes;
     scheduleFileProgressUpdate(rec.msg);
     if (rec.bufferBatch.length >= CHUNK_FLUSH_BATCH) {
       const batch = rec.bufferBatch.splice(0, rec.bufferBatch.length);
-      rec.flushPromise = rec.flushPromise.then(() => idbPutBatch('chunks', batch));
+      rec.flushPromise = rec.flushPromise.then(async () => {
+        if (rec.writeFailed) return;
+        const res = await idbPutBatch('chunks', batch);
+        if (!res.ok) {
+          rec.writeFailed = true;
+          rec.writeError = res.errorName || 'WriteError';
+        }
+      });
     }
   }
 
@@ -3731,52 +3848,136 @@
     const rec = fromSlot.incomingFiles.get(packet.seq);
     if (!rec) return;
     fromSlot.incomingFiles.delete(packet.seq);
+
+    const expectedSize = Number(packet.size) || rec.expectedSize || rec.msg.size || 0;
+    const expectedChunks = typeof packet.chunks === 'number' ? packet.chunks : null;
+
     try {
       await rec.flushPromise;
-      if (rec.bufferBatch.length > 0) await idbPutBatch('chunks', rec.bufferBatch.splice(0, rec.bufferBatch.length));
-      const storedChunks = await idbGetAllByIndex('chunks', 'by_transfer', rec.transferKey);
-      storedChunks.sort((a, b) => a.idx - b.idx);
-      const parts = storedChunks.map((c) => c.data);
-      const blob = new Blob(parts, { type: rec.msg.mime || 'application/octet-stream' });
-      parts.length = 0;
+      if (!rec.writeFailed && rec.bufferBatch.length > 0) {
+        const res = await idbPutBatch('chunks', rec.bufferBatch.splice(0, rec.bufferBatch.length));
+        if (!res.ok) {
+          rec.writeFailed = true;
+          rec.writeError = res.errorName || 'WriteError';
+        }
+      } else {
+        rec.bufferBatch.length = 0;
+      }
 
-      await persistFileBlob(rec.msg.uid, blob, { name: rec.msg.name, mime: rec.msg.mime });
-      await idbDeleteByIndex('chunks', 'by_transfer', rec.transferKey);
-      rec.msg.transferred = rec.msg.size || blob.size || rec.msg.transferred;
+      if (rec.writeFailed) {
+        const err = new Error(rec.writeError === 'QuotaExceededError' ? 'Storage full' : 'Could not save file chunks');
+        err.name = rec.writeError || 'WriteError';
+        throw err;
+      }
+
+      if (expectedSize > 0 && rec.receivedBytes < expectedSize) {
+        throw new Error('Transfer incomplete');
+      }
+      if (expectedChunks !== null && rec.chunkIndex !== expectedChunks) {
+        throw new Error('Transfer incomplete');
+      }
+
+      const finalSize = expectedSize || rec.receivedBytes;
+      let savedInMemoryOnly = false;
+      let storageMode = 'blob';
+
+      if (finalSize > LARGE_FILE_CHUNK_STORAGE_BYTES) {
+        // Store large files as a chunk manifest to avoid doubling disk quota & Safari Blob OOM crashes
+        const manifestRes = await persistChunkedFileManifest(rec.msg.uid, rec.transferKey, {
+          name: rec.msg.name,
+          mime: rec.msg.mime,
+          size: finalSize,
+          chunkCount: rec.chunkIndex,
+        });
+        if (!manifestRes.ok) {
+          const err = new Error(manifestRes.errorName === 'QuotaExceededError' ? 'Storage full' : 'Could not save file');
+          err.name = manifestRes.errorName || 'WriteError';
+          throw err;
+        }
+        storageMode = 'chunks';
+      } else {
+        const blob = await idbReadTransferBlob(rec.transferKey, rec.msg.mime || 'application/octet-stream');
+        if (!blob || (finalSize > 0 && blob.size === 0)) {
+          throw new Error('Could not assemble file');
+        }
+        const putRes = await persistFileBlob(rec.msg.uid, blob, { name: rec.msg.name, mime: rec.msg.mime });
+        await idbDeleteByIndex('chunks', 'by_transfer', rec.transferKey);
+        if (!putRes.ok) {
+          // Keep in session memory so user can still download right away instead of "File not found"
+          state.liveFileBlobs.set(rec.msg.uid, blob);
+          savedInMemoryOnly = true;
+        }
+        if (rec.msg.mime && rec.msg.mime.startsWith('image/') && blob.size <= MAX_INLINE_PREVIEW_BYTES) {
+          const previewUrl = URL.createObjectURL(blob);
+          state.previewUrls.set(rec.msg.uid, previewUrl);
+          rec.msg.blobUrl = previewUrl;
+        }
+      }
+
+      rec.msg.transferred = finalSize;
+      rec.msg.size = finalSize;
+      rec.msg.bytes = finalSize;
       rec.msg.complete = true;
       rec.msg.failed = false;
       state.transferSpeeds.delete(rec.msg.uid);
-      if (rec.msg.mime && rec.msg.mime.startsWith('image/') && blob.size <= MAX_INLINE_PREVIEW_BYTES) {
-        const previewUrl = URL.createObjectURL(blob);
-        state.previewUrls.set(rec.msg.uid, previewUrl);
-        rec.msg.blobUrl = previewUrl;
-      }
       await persistMessageRecord(rec.msg);
       renderMessages();
       renderSidebar();
-      showToast(`Saved ${rec.msg.name}`);
-      pushNotification({ title: 'File received', body: `${rec.msg.name} (${formatBytes(rec.msg.size)}) from ${rec.msg.fromName}`, route: '/transfers', convoKey: rec.msg.fromId });
-    } catch (_err) {
+      if (savedInMemoryOnly) {
+        showToast(`Saved ${rec.msg.name} in memory — download now (storage full)`);
+      } else if (storageMode === 'chunks') {
+        showToast(`Saved ${rec.msg.name} (${formatBytes(finalSize)})`);
+      } else {
+        showToast(`Saved ${rec.msg.name}`);
+      }
+      pushNotification({ title: 'File received', body: `${rec.msg.name} (${formatBytes(finalSize)}) from ${rec.msg.fromName}`, route: '/transfers', convoKey: rec.msg.fromId });
+    } catch (err) {
       rec.msg.failed = true;
+      rec.msg.complete = false;
+      state.transferSpeeds.delete(rec.msg.uid);
       await idbDeleteByIndex('chunks', 'by_transfer', rec.transferKey);
       await persistMessageRecord(rec.msg);
       renderMessages();
       renderSidebar();
-      showToast(`Failed saving ${rec.msg.name}`);
+      const reason = err && err.name === 'QuotaExceededError'
+        ? `Storage full — could not save ${rec.msg.name}`
+        : (err && err.message === 'Transfer incomplete'
+          ? `Transfer incomplete: ${rec.msg.name}`
+          : `Failed saving ${rec.msg.name}`);
+      showToast(reason);
     }
   }
 
   async function downloadSavedFile(msg) {
-    const fileRec = await idbGet('files', msg.uid);
-    if (!fileRec || !fileRec.blob) { showToast('File not found in local storage'); return; }
-    const url = URL.createObjectURL(fileRec.blob);
+    if (!msg || !msg.uid) { showToast('File not found'); return; }
+    let blob = state.liveFileBlobs.get(msg.uid) || null;
+
+    if (!blob) {
+      const fileRec = await idbGet('files', msg.uid);
+      if (fileRec && fileRec.blob) {
+        blob = fileRec.blob;
+      } else if (fileRec && fileRec.storage === 'chunks' && fileRec.transferKey) {
+        showToast(`Preparing ${msg.name || 'download'}...`);
+        blob = await idbReadTransferBlob(fileRec.transferKey, fileRec.mime || msg.mime);
+      }
+    }
+
+    if (!blob || (msg.size > 0 && blob.size === 0)) {
+      showToast('File not found in local storage — ask sender to resend');
+      return;
+    }
+
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = msg.name || 'download';
+    a.rel = 'noopener';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    showToast(`Downloading ${msg.name || 'file'}...`);
+    // Keep object URL alive longer so iPadOS/iOS Safari finishes writing large downloads
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
   function enqueueFilesToSend(fileList) {
@@ -3814,12 +4015,16 @@
       size: file.size, transferred: 0, complete: false, failed: false, blobUrl: previewUrl, timestamp: ts, bytes: file.size,
     });
     renderSidebar();
-    await persistFileBlob(uid, file, { name: msg.name, mime });
+    // Always keep live File reference so sender can download it immediately even if IDB quota is full
+    state.liveFileBlobs.set(uid, file);
+    if (file.size <= 50 * 1024 * 1024) {
+      persistFileBlob(uid, file, { name: msg.name, mime }).catch(() => {});
+    }
 
     const targets = [];
     state.peers.forEach((peer) => {
       if (!peer.connected || !peer.dc || peer.dc.readyState !== 'open') return;
-      if (targetId === 'all' || targetId === peer.id) targets.push({ peer, dc: peer.dc, seq: peer.nextOutSeq++ });
+      if (targetId === 'all' || targetId === peer.id) targets.push({ peer, dc: peer.dc, seq: peer.nextOutSeq++, failed: false });
     });
     if (targets.length === 0) { msg.failed = true; await persistMessageRecord(msg); renderMessages(); renderSidebar(); return; }
 
@@ -3838,24 +4043,37 @@
         let sentAny = false;
         for (let i = 0; i < targets.length; i++) {
           const t = targets[i];
-          if (!t.dc || t.dc.readyState !== 'open') continue;
+          if (t.failed || !t.dc || t.dc.readyState !== 'open') { t.failed = true; continue; }
           const pkt = new ArrayBuffer(4 + bytes.byteLength);
           new DataView(pkt).setUint32(0, t.seq, false);
           new Uint8Array(pkt, 4).set(bytes);
-          try { await safeSendBinary(t.dc, pkt); sentAny = true; } catch (_err) {}
+          try {
+            await safeSendBinary(t.dc, pkt);
+            sentAny = true;
+          } catch (_err) {
+            t.failed = true;
+          }
         }
         if (!sentAny) throw new Error('Target closed');
         offset = end;
+        chunks++;
         msg.transferred = offset;
         scheduleFileProgressUpdate(msg);
-        if (++chunks % 16 === 0) await new Promise((r) => setTimeout(r, 0));
+        if (chunks % 16 === 0) await new Promise((r) => setTimeout(r, 0));
       }
+      let completedAny = false;
       for (let i = 0; i < targets.length; i++) {
-        if (targets[i].dc && targets[i].dc.readyState === 'open') {
-          await waitForBufferLow(targets[i].dc, 0);
-          safeSendJson(targets[i].dc, { kind: 'file-end', seq: targets[i].seq, ts: Date.now() });
+        const t = targets[i];
+        if (t.failed || !t.dc || t.dc.readyState !== 'open') continue;
+        try {
+          await waitForBufferLow(t.dc, 0);
+          safeSendJson(t.dc, { kind: 'file-end', seq: t.seq, ts: Date.now(), size: file.size, chunks });
+          completedAny = true;
+        } catch (_err) {
+          t.failed = true;
         }
       }
+      if (!completedAny) throw new Error('Target closed before completion');
       msg.complete = true;
       msg.failed = false;
       state.transferSpeeds.delete(msg.uid);
@@ -3865,6 +4083,7 @@
       showToast(`Sent ${msg.name}`);
     } catch (_err) {
       msg.failed = true;
+      state.transferSpeeds.delete(msg.uid);
       await persistMessageRecord(msg);
       renderMessages();
       renderSidebar();
@@ -4647,6 +4866,9 @@
     setStatus('Ready on local device', 'neutral');
     registerServiceWorker();
     countCachedAppAssets();
+    if (navigator.storage && navigator.storage.persist) {
+      navigator.storage.persist().catch(() => {});
+    }
     await restoreSavedRoomOnBoot();
     if (state.prefs.alwaysOnScreen) {
       setAlwaysOnScreen(true, { notify: false });
