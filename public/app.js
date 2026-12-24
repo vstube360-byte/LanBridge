@@ -3789,6 +3789,7 @@
     state.messages.push(msg);
     if (opts.persist !== false) persistMessageRecord(msg);
     if (!opts.skipRender && state.route.view === 'chat') renderMessages();
+    if (!opts.skipRender && msg.kind === 'file' && state.route.view === 'transfers') renderTransfersDashboard();
     if (!opts.skipRender && msg.kind === 'text' && state.chatModalPeerId && el['simple-chat-modal'] && !el['simple-chat-modal'].hidden) {
       renderSimpleChatMessages(true);
     }
@@ -4155,24 +4156,41 @@
     return prev.bps;
   }
 
+  function clearFileProgressTimer(msgId) {
+    if (!msgId) return;
+    const timer = state.progressThrottleTimers.get(msgId);
+    if (timer) {
+      clearTimeout(timer);
+      state.progressThrottleTimers.delete(msgId);
+    }
+  }
+
   function scheduleFileProgressUpdate(msg) {
     if (!msg || !msg.id) return;
     if (state.progressThrottleTimers.has(msg.id)) return;
     const timer = setTimeout(() => {
       state.progressThrottleTimers.delete(msg.id);
+      if (msg.complete || msg.failed) return;
       updateFileProgressInDom(msg);
-    }, 130);
+    }, 80);
     state.progressThrottleTimers.set(msg.id, timer);
+  }
+
+  function getFileProgressMetaText(msg, pct, speed) {
+    if (msg.failed) {
+      return `${formatBytes(msg.transferred)} / ${formatBytes(msg.size)} · Failed`;
+    }
+    if (msg.complete) {
+      return `${formatBytes(msg.size)} · ${msg.direction === 'in' ? `From ${msg.fromName || 'Peer'}` : 'Sent'}`;
+    }
+    const prefix = msg.direction === 'in' ? `From ${msg.fromName || 'Peer'} · ` : '';
+    return `${prefix}${formatBytes(msg.transferred)} / ${formatBytes(msg.size)} (${pct}%)${speed ? ` · ${speed}` : ''}`;
   }
 
   function updateFileProgressInDom(msg) {
     const pct = msg.size > 0 ? Math.min(100, Math.round((msg.transferred / msg.size) * 100)) : 100;
     const speed = !msg.complete && !msg.failed ? formatSpeed(updateTransferSpeed(msg)) : '';
-    const statusText = msg.failed
-      ? `${formatBytes(msg.transferred)} / ${formatBytes(msg.size)} · Failed`
-      : msg.complete
-      ? `${formatBytes(msg.size)} · Ready`
-      : `${formatBytes(msg.transferred)} / ${formatBytes(msg.size)} (${pct}%)${speed ? ` · ${speed}` : ''}`;
+    const statusText = getFileProgressMetaText(msg, pct, speed);
 
     document.querySelectorAll(`[data-file-bar="${msg.id}"]`).forEach((b) => { b.style.width = `${pct}%`; });
     document.querySelectorAll(`[data-file-status="${msg.id}"]`).forEach((l) => { l.textContent = statusText; });
@@ -4477,14 +4495,12 @@
       nm.className = 'transfer-name';
       nm.textContent = msg.name;
       const pct = msg.size > 0 ? Math.min(100, Math.round((msg.transferred / msg.size) * 100)) : 100;
+      const speedRec = !msg.complete && !msg.failed ? state.transferSpeeds.get(msg.uid) : null;
+      const liveSpeed = speedRec && speedRec.bps ? formatSpeed(speedRec.bps) : '';
       const meta = document.createElement('div');
       meta.className = 'transfer-meta';
       meta.setAttribute('data-file-status', String(msg.id));
-      meta.textContent = msg.failed
-        ? `${formatBytes(msg.transferred)} / ${formatBytes(msg.size)} · Failed`
-        : msg.complete
-        ? `${formatBytes(msg.size)} · ${msg.direction === 'in' ? `From ${msg.fromName}` : 'Sent'}`
-        : `${formatBytes(msg.transferred)} / ${formatBytes(msg.size)} (${pct}%)`;
+      meta.textContent = getFileProgressMetaText(msg, pct, liveSpeed);
       info.appendChild(nm);
       info.appendChild(meta);
 
@@ -4537,6 +4553,8 @@
       rm.className = 'btn-ghost btn-xs';
       rm.textContent = 'Remove';
       rm.addEventListener('click', async () => {
+        clearFileProgressTimer(msg.id);
+        state.transferSpeeds.delete(msg.uid);
         state.messages = state.messages.filter((m) => m.uid !== msg.uid);
         state.messageUids.delete(msg.uid);
         await deleteStoredFileData(msg.uid);
@@ -4657,6 +4675,9 @@
     })();
     fromSlot.incomingFiles.set(packet.seq, rec);
     renderSidebar();
+    if (msg && state.route.view !== 'transfers') {
+      showToast(`Receiving ${msg.name} from ${msg.fromName}...`);
+    }
   }
 
   function handleIncomingFileChunk(fromSlot, seq, payload) {
@@ -4669,7 +4690,8 @@
     rec.coalesceParts.push(copy);
     rec.coalesceBytes += copy.byteLength;
     rec.msg.transferred = rec.receivedBytes;
-    scheduleFileProgressUpdate(rec.msg);
+    if (rec.receivedPacketCount === 1) updateFileProgressInDom(rec.msg);
+    else scheduleFileProgressUpdate(rec.msg);
     if (rec.coalesceBytes >= STORAGE_BLOCK_BYTES) {
       queueCoalescedBlockFlush(rec);
     }
@@ -4785,9 +4807,11 @@
       rec.msg.bytes = finalSize;
       rec.msg.complete = true;
       rec.msg.failed = false;
+      clearFileProgressTimer(rec.msg.id);
       state.transferSpeeds.delete(rec.msg.uid);
       await persistMessageRecord(rec.msg);
       renderMessages();
+      if (state.route.view === 'transfers') renderTransfersDashboard();
       renderSidebar();
       if (savedInMemoryOnly) {
         showToast(`Saved ${rec.msg.name} in memory — download now (storage full)`);
@@ -4803,6 +4827,7 @@
       rec.coalesceBytes = 0;
       rec.msg.failed = true;
       rec.msg.complete = false;
+      clearFileProgressTimer(rec.msg.id);
       state.transferSpeeds.delete(rec.msg.uid);
       if (rec.opfsWriter) {
         try { await rec.opfsWriter.abort(); } catch (_e) {}
@@ -4814,6 +4839,7 @@
       await idbDeleteByIndex('chunks', 'by_transfer', rec.transferKey);
       await persistMessageRecord(rec.msg);
       renderMessages();
+      if (state.route.view === 'transfers') renderTransfersDashboard();
       renderSidebar();
       const errName = (err && err.name) || '';
       const reason = errName === 'QuotaExceededError'
@@ -4951,7 +4977,8 @@
         offset = end;
         chunks++;
         msg.transferred = offset;
-        scheduleFileProgressUpdate(msg);
+        if (chunks === 1) updateFileProgressInDom(msg);
+        else scheduleFileProgressUpdate(msg);
         if (chunks % 16 === 0) await new Promise((r) => setTimeout(r, 0));
       }
       let completedAny = false;
@@ -4967,18 +4994,23 @@
         }
       }
       if (!completedAny) throw new Error('Target closed before completion');
+      msg.transferred = file.size;
       msg.complete = true;
       msg.failed = false;
+      clearFileProgressTimer(msg.id);
       state.transferSpeeds.delete(msg.uid);
       await persistMessageRecord(msg);
       renderMessages();
+      if (state.route.view === 'transfers') renderTransfersDashboard();
       renderSidebar();
       showToast(`Sent ${msg.name}`);
     } catch (_err) {
       msg.failed = true;
+      clearFileProgressTimer(msg.id);
       state.transferSpeeds.delete(msg.uid);
       await persistMessageRecord(msg);
       renderMessages();
+      if (state.route.view === 'transfers') renderTransfersDashboard();
       renderSidebar();
       showToast(`Transfer failed: ${msg.name}`);
     }
