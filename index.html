@@ -707,6 +707,31 @@
         </div>
       </div>
 
+      <!-- Minimal Text-Only Chat Modal -->
+      <div id="simple-chat-modal" class="modal-backdrop" hidden>
+        <div class="modal-card simple-chat-card" role="dialog" aria-modal="true" aria-labelledby="simple-chat-title">
+          <div class="simple-chat-header">
+            <div class="simple-chat-head-meta">
+              <h2 id="simple-chat-title" class="simple-chat-title">Chat</h2>
+              <span id="simple-chat-status" class="simple-chat-status">Connected</span>
+            </div>
+            <button type="button" id="btn-close-simple-chat" class="btn-ghost btn-sm">Close</button>
+          </div>
+          <div id="simple-chat-messages" class="simple-chat-messages" role="log" aria-live="polite"></div>
+          <form id="simple-chat-form" class="simple-chat-form" autocomplete="off">
+            <textarea
+              id="simple-chat-input"
+              class="simple-chat-input"
+              rows="1"
+              maxlength="4000"
+              placeholder="Type a message..."
+              aria-label="Message"
+            ></textarea>
+            <button type="submit" id="btn-simple-chat-send" class="btn-primary btn-sm">Send</button>
+          </form>
+        </div>
+      </div>
+
       <!-- Notifications Panel Popover -->
       <div id="notif-popover" class="floating-popover" hidden role="dialog" aria-label="Notifications" style="width:320px">
         <div style="display:flex;align-items:center;justify-content:space-between">

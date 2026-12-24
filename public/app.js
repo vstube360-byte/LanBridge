@@ -102,11 +102,14 @@
     pendingDirectInvite: null,
     pendingDirectJoin: null,
 
-    // Signaling
+    // Signaling & one-tap reconnect
     signalPollTimer: null,
     signalPollBusy: false,
     signalBroadcastChannel: null,
     serverSignalingAvailable: null,
+    reconnectingPeers: new Map(), // peerId -> { startedAt, timeoutId }
+    pairPollTimer: null,
+    pairPollBusy: false,
 
     // Chat & file workspace
     activeTarget: 'all', // 'all' | peerId
@@ -129,6 +132,7 @@
     unreadCounts: new Map(), // 'all' | peerId -> number
     notifications: [], // { id, title, body, route, ts }
     hasUnreadNotifs: false,
+    chatModalPeerId: null,
 
     // Search
     modalSearchCat: 'all',
@@ -218,6 +222,8 @@
     'host-offer-text','btn-copy-offer','host-answer-paste','btn-host-apply-paste',
     'host-scan-status','btn-host-close-scanner','host-scan-video','btn-host-scan-upload-qr',
     'ios-install-modal','btn-close-ios-install',
+    'simple-chat-modal','simple-chat-title','simple-chat-status','btn-close-simple-chat',
+    'simple-chat-messages','simple-chat-form','simple-chat-input','btn-simple-chat-send',
     'profile-popover','emoji-popover','notif-popover','btn-clear-notifs','notif-list','context-menu',
     'keepalive-miniplayer','pip-canvas','pip-video','miniplayer-room-label','miniplayer-status-label','btn-pip-toggle','btn-miniplayer-close',
     'toast-banner','meta-theme-color',
@@ -622,6 +628,7 @@
       customStatus: p.customStatus || '',
       avatar: isSafeAvatarUrl(p.avatar) ? p.avatar : '',
       toneIndex: p.toneIndex || 0,
+      pairKey: typeof p.pairKey === 'string' ? p.pairKey : '',
       lastSeen: p.lastSeen || Date.now(),
     }));
     await idbPut('rooms', {
@@ -2097,6 +2104,7 @@
 
   function triggerForegroundRecovery() {
     probeAllPeersNow();
+    pollPairMailboxesNow();
     if (state.prefs.alwaysOnScreen) {
       requestWakeLock();
       ensurePipStreamReady();
@@ -2457,7 +2465,79 @@
     }
   }
 
+  function generatePairKey() {
+    const bytes = new Uint8Array(18);
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function pairMailboxId(pairKey) {
+    return pairKey ? `pair-${pairKey}` : '';
+  }
+
+  function sendPairSignal(toId, payload, explicitPairKey = '') {
+    const kp = state.knownPeers.get(toId);
+    const pairKey = explicitPairKey || (kp && kp.pairKey) || '';
+    const roomId = pairMailboxId(pairKey);
+    if (!roomId || !toId) return false;
+    fetch('/api/signal/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        roomId,
+        fromId: state.selfId,
+        fromName: state.selfName,
+        toId,
+        payload,
+      }),
+    }).catch(() => {});
+    return true;
+  }
+
+  function leavePairMailbox(pairKey) {
+    const roomId = pairMailboxId(pairKey);
+    if (!roomId) return;
+    fetch('/api/signal/leave', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roomId, peerId: state.selfId }),
+    }).catch(() => {});
+  }
+
+  function clearPeerReconnect(peerId, leaveMailbox = false) {
+    const entry = state.reconnectingPeers.get(peerId);
+    if (entry && entry.timeoutId) clearTimeout(entry.timeoutId);
+    state.reconnectingPeers.delete(peerId);
+    if (leaveMailbox) {
+      const kp = state.knownPeers.get(peerId);
+      if (kp && kp.pairKey) leavePairMailbox(kp.pairKey);
+    }
+  }
+
+  function markIncomingPairReconnect(peerId, timeoutMs = 25000) {
+    if (!peerId || state.reconnectingPeers.has(peerId)) return;
+    const timeoutId = setTimeout(() => {
+      if (!state.reconnectingPeers.has(peerId)) return;
+      clearPeerReconnect(peerId, false);
+      refreshPeerUi();
+    }, timeoutMs);
+    state.reconnectingPeers.set(peerId, { startedAt: Date.now(), timeoutId, passive: true });
+    refreshPeerUi();
+    startPairListenerLoop();
+  }
+
   function sendSignalToPeer(toId, payload) {
+    const slot = state.peers.get(toId);
+    const kp = state.knownPeers.get(toId);
+    const pairKey = (slot && slot.pairKey) || (kp && kp.pairKey) || '';
+    if (pairKey) {
+      sendPairSignal(toId, payload, pairKey);
+      return;
+    }
     const packet = {
       kind: 'mesh-signal',
       roomId: state.roomId,
@@ -2470,23 +2550,170 @@
     if (state.signalBroadcastChannel) {
       try { state.signalBroadcastChannel.postMessage(packet); } catch (_err) {}
     }
-    if (state.serverSignalingAvailable !== false && state.roomId) {
-      fetch('/api/signal/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(packet),
-      }).catch(() => {});
-    }
-    state.peers.forEach((slot) => {
-      if (slot.connected && slot.dc && slot.dc.readyState === 'open') {
-        safeSendJson(slot.dc, packet);
+    state.peers.forEach((s) => {
+      if (s.connected && s.dc && s.dc.readyState === 'open') {
+        safeSendJson(s.dc, packet);
       }
     });
   }
 
   function startSignalingForRoom(_roomId) {
     stopSignalingLoops();
-    // Direct WebRTC QR mode: no server room-code polling.
+    startPairListenerLoop();
+  }
+
+  function getOfflinePairedDevices() {
+    const list = [];
+    state.knownPeers.forEach((kp, id) => {
+      if (!kp || !kp.pairKey || id === state.selfId) return;
+      const slot = state.peers.get(id);
+      if (isPeerSlotAlive(slot)) return;
+      list.push(kp);
+    });
+    return list;
+  }
+
+  function startPairListenerLoop() {
+    if (state.pairPollTimer) clearTimeout(state.pairPollTimer);
+    const schedule = (ms) => {
+      if (state.pairPollTimer) clearTimeout(state.pairPollTimer);
+      state.pairPollTimer = setTimeout(tick, ms);
+    };
+    const tick = async () => {
+      const offlinePairs = getOfflinePairedDevices();
+      if (offlinePairs.length > 0 && document.visibilityState === 'visible' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        await pollPairMailboxesNow();
+      }
+      const fast = state.reconnectingPeers.size > 0;
+      schedule(fast ? 1200 : 5000);
+    };
+    schedule(1000);
+  }
+
+  async function pollPairMailboxesNow() {
+    if (state.pairPollBusy) return;
+    const offlinePairs = getOfflinePairedDevices();
+    if (offlinePairs.length === 0) return;
+    state.pairPollBusy = true;
+    try {
+      for (let i = 0; i < offlinePairs.length; i++) {
+        const kp = offlinePairs[i];
+        const roomId = pairMailboxId(kp.pairKey);
+        if (!roomId) continue;
+        try {
+          const url = `/api/signal/poll?roomId=${encodeURIComponent(roomId)}&peerId=${encodeURIComponent(state.selfId)}&name=${encodeURIComponent(state.selfName)}`;
+          const res = await fetch(url, { cache: 'no-store' });
+          if (!res.ok) continue;
+          const data = await res.json();
+          if (data && Array.isArray(data.peers)) {
+            const peerPresent = data.peers.some((p) => p && p.peerId === kp.id);
+            if (peerPresent && state.reconnectingPeers.has(kp.id)) {
+              maybeStartPairOffer(kp);
+            }
+          }
+          if (data && Array.isArray(data.messages)) {
+            for (let j = 0; j < data.messages.length; j++) {
+              const msg = data.messages[j];
+              if (!msg || !msg.fromId || msg.fromId === state.selfId) continue;
+              if (msg.fromId !== kp.id) continue;
+              if (msg.payload && msg.payload.type === 'reconnect-request') {
+                const wasReconnecting = state.reconnectingPeers.has(kp.id);
+                markIncomingPairReconnect(kp.id);
+                if (state.selfId.localeCompare(kp.id) < 0) {
+                  maybeStartPairOffer(kp, true);
+                } else if (!wasReconnecting) {
+                  sendPairSignal(kp.id, { type: 'reconnect-ack' }, kp.pairKey);
+                }
+                continue;
+              }
+              if (msg.payload && msg.payload.type === 'reconnect-ack') {
+                continue;
+              }
+              if (msg.payload && msg.payload.type === 'offer') {
+                markIncomingPairReconnect(kp.id);
+              }
+              await handleIncomingMeshSignal(msg.fromId, msg.fromName || kp.name, kp.toneIndex || 0, msg.payload, kp.pairKey);
+            }
+          }
+        } catch (_err) {}
+      }
+    } finally {
+      state.pairPollBusy = false;
+    }
+  }
+
+  function maybeStartPairOffer(kp, forceReplaceStale = false) {
+    if (!kp || !kp.pairKey) return;
+    const existing = state.peers.get(kp.id);
+    if (existing && isPeerSlotAlive(existing)) return;
+    if (existing && existing.makingOffer) return;
+    if (state.selfId.localeCompare(kp.id) >= 0) return;
+    if (existing && !forceReplaceStale && existing.pc && (existing.pc.connectionState === 'connecting' || existing.pc.signalingState === 'have-local-offer')) {
+      return;
+    }
+    if (existing) closePeerSlot(kp.id, true);
+    const slot = createMeshPeerSlot(kp.id, kp.name, kp.toneIndex || 0, kp.pairKey);
+    if (!slot.dc) wireMeshDataChannel(slot, slot.pc.createDataChannel(DATA_CHANNEL_NAME, { ordered: true }));
+    slot.makingOffer = true;
+    slot.pc
+      .createOffer()
+      .then((offer) => slot.pc.setLocalDescription(offer))
+      .then(() => sendPairSignal(kp.id, { type: 'offer', sdp: slot.pc.localDescription }, kp.pairKey))
+      .catch(() => closePeerSlot(kp.id, true))
+      .finally(() => { slot.makingOffer = false; });
+  }
+
+  async function reconnectToPairedDevice(peerId) {
+    const kp = state.knownPeers.get(peerId);
+    if (!kp || !kp.pairKey) {
+      showToast('Scan QR once more to enable one-tap reconnect');
+      navigate('/people');
+      return;
+    }
+    const existing = state.peers.get(peerId);
+    if (existing && isPeerSlotAlive(existing)) {
+      showToast(`${kp.name} is already connected`);
+      return;
+    }
+    clearPeerReconnect(peerId, false);
+    const timeoutId = setTimeout(() => {
+      if (!state.reconnectingPeers.has(peerId)) return;
+      clearPeerReconnect(peerId, false);
+      const slot = state.peers.get(peerId);
+      if (!isPeerSlotAlive(slot)) {
+        showToast(`Could not reach ${kp.name} — make sure LanBridge is open on both devices`);
+        refreshPeerUi();
+      }
+    }, 30000);
+    state.reconnectingPeers.set(peerId, { startedAt: Date.now(), timeoutId });
+    refreshPeerUi();
+
+    try {
+      const res = await fetch('/api/signal/join', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roomId: pairMailboxId(kp.pairKey),
+          peerId: state.selfId,
+          name: state.selfName,
+          toneIndex: state.selfToneIndex,
+        }),
+      });
+      if (!res.ok) throw new Error('Server unreachable');
+      const data = await res.json();
+      sendPairSignal(peerId, { type: 'reconnect-request' }, kp.pairKey);
+      const peerPresent = data && Array.isArray(data.peers) && data.peers.some((p) => p && p.peerId === peerId);
+      if (peerPresent && state.selfId.localeCompare(peerId) < 0) {
+        maybeStartPairOffer(kp, true);
+      }
+      startPairListenerLoop();
+      pollPairMailboxesNow();
+      showToast(`Reconnecting to ${kp.name}...`);
+    } catch (_err) {
+      clearPeerReconnect(peerId, false);
+      showToast('Reconnect server unavailable — use QR pairing offline');
+      refreshPeerUi();
+    }
   }
 
   async function joinHttpRoomSignal(roomId) {
@@ -2559,7 +2786,9 @@
   }
 
   function isPeerSlotReconnecting(slot) {
-    if (!slot || !slot.pc) return false;
+    if (!slot) return false;
+    if (state.reconnectingPeers.has(slot.id)) return true;
+    if (!slot.pc) return false;
     const cs = slot.pc.connectionState;
     const is = slot.pc.iceConnectionState;
     return cs === 'connecting' || cs === 'disconnected' || is === 'checking' || is === 'disconnected';
@@ -2587,6 +2816,7 @@
     renderMembersPanel();
     updateConversationHeader();
     if (state.route.view === 'transfers') renderTransfersPeersStrip();
+    if (state.chatModalPeerId) updateSimpleChatStatus();
   }
 
   function clearPeerDisconnectTimer(slot) {
@@ -2708,9 +2938,12 @@
     refreshPeerUi();
   }
 
-  function createMeshPeerSlot(peerId, name, toneIndex) {
+  function createMeshPeerSlot(peerId, name, toneIndex, pairKey = '') {
     const existing = state.peers.get(peerId);
-    if (existing) return existing;
+    if (existing) {
+      if (pairKey) existing.pairKey = pairKey;
+      return existing;
+    }
 
     const pc = new RTCPeerConnection({ iceServers: [] });
     const slot = {
@@ -2719,12 +2952,14 @@
       username: '',
       customStatus: '',
       toneIndex: typeof toneIndex === 'number' ? toneIndex : 0,
+      pairKey: pairKey || '',
       pc,
       dc: null,
       connected: false,
       makingOffer: false,
       nextOutSeq: 1,
       incomingFiles: new Map(),
+      pendingCandidates: [],
       lastActivityAt: Date.now(),
       missedPings: 0,
       disconnectTimer: null,
@@ -2745,7 +2980,8 @@
     if (existing && (existing.connected || existing.makingOffer)) return;
     if (state.selfId.localeCompare(peerId) >= 0) return;
 
-    const slot = createMeshPeerSlot(peerId, name, toneIndex);
+    const kp = state.knownPeers.get(peerId);
+    const slot = createMeshPeerSlot(peerId, name, toneIndex, (kp && kp.pairKey) || '');
     if (!slot.dc) wireMeshDataChannel(slot, slot.pc.createDataChannel(DATA_CHANNEL_NAME, { ordered: true }));
     slot.makingOffer = true;
     slot.pc
@@ -2756,26 +2992,48 @@
       .finally(() => { slot.makingOffer = false; });
   }
 
-  async function handleIncomingMeshSignal(fromId, fromName, toneIndex, payload) {
+  async function flushPendingCandidates(slot) {
+    if (!slot || !slot.pc || !slot.pc.remoteDescription || !Array.isArray(slot.pendingCandidates)) return;
+    const queue = slot.pendingCandidates.splice(0, slot.pendingCandidates.length);
+    for (let i = 0; i < queue.length; i++) {
+      try { await slot.pc.addIceCandidate(new RTCIceCandidate(queue[i])); } catch (_e) {}
+    }
+  }
+
+  async function handleIncomingMeshSignal(fromId, fromName, toneIndex, payload, pairKey = '') {
     if (!payload || !fromId || fromId === state.selfId) return;
     ensureKnownPeer(fromId, fromName, toneIndex);
     let slot = state.peers.get(fromId);
-    if (!slot) slot = createMeshPeerSlot(fromId, fromName, toneIndex);
-    else if (fromName) slot.name = fromName;
+    if (payload.type === 'offer' && slot && !isPeerSlotAlive(slot) && slot.pc && slot.pc.signalingState !== 'have-local-offer') {
+      closePeerSlot(fromId, true);
+      slot = null;
+    }
+    if (!slot) slot = createMeshPeerSlot(fromId, fromName, toneIndex, pairKey);
+    else {
+      if (fromName) slot.name = fromName;
+      if (pairKey) slot.pairKey = pairKey;
+    }
 
     try {
       if (payload.type === 'offer' && payload.sdp) {
-        if (slot.connected) return;
+        if (isPeerSlotAlive(slot)) return;
         await slot.pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+        await flushPendingCandidates(slot);
         const answer = await slot.pc.createAnswer();
         await slot.pc.setLocalDescription(answer);
         sendSignalToPeer(fromId, { type: 'answer', sdp: slot.pc.localDescription });
       } else if (payload.type === 'answer' && payload.sdp) {
         if (slot.pc.signalingState === 'have-local-offer') {
           await slot.pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+          await flushPendingCandidates(slot);
         }
       } else if (payload.type === 'candidate' && payload.candidate) {
-        await slot.pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+        if (slot.pc.remoteDescription) {
+          await slot.pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+        } else {
+          if (!Array.isArray(slot.pendingCandidates)) slot.pendingCandidates = [];
+          slot.pendingCandidates.push(payload.candidate);
+        }
       }
     } catch (_err) {}
   }
@@ -2802,7 +3060,10 @@
       clearPeerDisconnectTimer(slot);
       state.peers.set(slot.id, slot);
       const kp = ensureKnownPeer(slot.id, slot.name, slot.toneIndex);
-      if (kp) kp.connected = true;
+      if (kp) {
+        kp.connected = true;
+        if (kp.pairKey) clearPeerReconnect(slot.id, true);
+      }
 
       safeSendJson(dc, {
         kind: 'peer-hello',
@@ -2856,6 +3117,18 @@
       if (packet.kind === 'ping') { safeSendJson(dc, { kind: 'pong', ts: packet.ts || Date.now() }); return; }
       if (packet.kind === 'pong') { refreshConnectionStatus(); return; }
 
+      if (packet.kind === 'pair-key' && typeof packet.pairKey === 'string' && packet.pairKey.length >= 16) {
+        const kp = ensureKnownPeer(slot.id, slot.name, slot.toneIndex);
+        if (kp) {
+          kp.pairKey = packet.pairKey;
+          slot.pairKey = packet.pairKey;
+          if (isPeerSlotAlive(slot)) clearPeerReconnect(slot.id, true);
+          persistRoomState();
+          refreshPeerUi();
+        }
+        return;
+      }
+
       if (packet.kind === 'peer-hello' || packet.kind === 'profile-update') {
         if (packet.peerId && packet.peerId !== state.selfId && slot.id !== packet.peerId && slot.id.startsWith('direct-')) {
           const oldId = slot.id;
@@ -2875,10 +3148,21 @@
         if (typeof packet.toneIndex === 'number') slot.toneIndex = packet.toneIndex;
         const kp = ensureKnownPeer(slot.id, slot.name, slot.toneIndex);
         if (kp) {
-          kp.connected = Boolean(slot.connected && slot.dc && slot.dc.readyState === 'open');
+          kp.connected = isPeerSlotAlive(slot);
           if (typeof packet.username === 'string') kp.username = packet.username;
           if (typeof packet.customStatus === 'string') kp.customStatus = packet.customStatus;
           if (typeof packet.avatar === 'string') kp.avatar = isSafeAvatarUrl(packet.avatar) ? packet.avatar : '';
+          if (typeof packet.pairKey === 'string' && packet.pairKey.length >= 16 && !kp.pairKey) {
+            kp.pairKey = packet.pairKey;
+          }
+          if (!kp.pairKey && state.selfId.localeCompare(slot.id) < 0) {
+            kp.pairKey = generatePairKey();
+          }
+          if (kp.pairKey) {
+            slot.pairKey = kp.pairKey;
+            clearPeerReconnect(slot.id, true);
+            safeSendJson(dc, { kind: 'pair-key', peerId: state.selfId, pairKey: kp.pairKey });
+          }
         }
         persistRoomState();
         renderSidebar();
@@ -2886,6 +3170,7 @@
         renderMessages();
         updateConversationHeader();
         if (state.route.view === 'devices') renderDevicesView();
+        if (state.route.view === 'transfers') renderTransfersPeersStrip();
         return;
       }
 
@@ -2986,13 +3271,25 @@
           timestamp: packet.ts || Date.now(), bytes: evt.data.length,
           replyTo: packet.replyTo || null, reactions: {},
         });
-        if (msg && !(state.route.view === 'chat' && state.activeTarget === convoKey)) {
+        const chatOpenForPeer = Boolean(
+          state.chatModalPeerId === convoKey &&
+          el['simple-chat-modal'] &&
+          !el['simple-chat-modal'].hidden
+        );
+        if (msg && chatOpenForPeer) {
+          state.unreadCounts.set(convoKey, 0);
+          renderSimpleChatMessages(true);
+        } else if (msg && !(state.route.view === 'chat' && state.activeTarget === convoKey)) {
           state.unreadCounts.set(convoKey, (state.unreadCounts.get(convoKey) || 0) + 1);
           renderSidebar();
+          if (state.route.view === 'transfers') renderTransfersPeersStrip();
+          if (state.route.view === 'devices') renderDevicesView();
+          const bodyText = msg.kind === 'json' ? JSON.stringify(msg.body) : String(msg.body);
+          showToast(`${msg.fromName}: ${bodyText.slice(0, 60)}${bodyText.length > 60 ? '...' : ''}`);
           pushNotification({
-            title: isDm ? `${msg.fromName} (DM)` : `${msg.fromName} in #Everyone`,
-            body: msg.kind === 'json' ? JSON.stringify(msg.body) : String(msg.body),
-            route: isDm ? `/dm/${encodeURIComponent(convoKey)}` : '/',
+            title: isDm ? `${msg.fromName} (Chat)` : `${msg.fromName}`,
+            body: bodyText,
+            route: '/',
             convoKey,
           });
         }
@@ -3024,6 +3321,7 @@
             id: p.id, name: p.name || 'Peer', username: p.username || '',
             customStatus: p.customStatus || '', avatar: isSafeAvatarUrl(p.avatar) ? p.avatar : '',
             toneIndex: typeof p.toneIndex === 'number' ? p.toneIndex : 0,
+            pairKey: typeof p.pairKey === 'string' ? p.pairKey : '',
             connected: false, lastSeen: p.lastSeen || 0,
           });
         }
@@ -3168,16 +3466,14 @@
 
   async function removePeerById(peerId) {
     if (!peerId) return;
+    clearPeerReconnect(peerId, true);
     closePeerSlot(peerId, true);
     state.peers.delete(peerId);
     state.knownPeers.delete(peerId);
     await persistRoomState();
-    refreshConnectionStatus();
-    renderSidebar();
-    renderMembersPanel();
-    updateConversationHeader();
+    refreshPeerUi();
     if (state.route.view === 'devices') renderDevicesView();
-    showToast('Person removed');
+    showToast('Device removed');
   }
 
   async function generateInlineOfferQr() {
@@ -3267,6 +3563,20 @@
 
         const actions = document.createElement('div');
         actions.className = 'people-room-actions';
+
+        const kp = state.knownPeers.get(peer.id);
+        const isReconnecting = state.reconnectingPeers.has(peer.id);
+        if (peer.connected) {
+          actions.appendChild(createChatActionButton(peer.id));
+        } else if (kp && kp.pairKey) {
+          const reconBtn = document.createElement('button');
+          reconBtn.type = 'button';
+          reconBtn.className = 'btn-primary btn-xs';
+          reconBtn.textContent = isReconnecting ? 'Connecting...' : 'Reconnect';
+          reconBtn.disabled = isReconnecting;
+          reconBtn.addEventListener('click', () => reconnectToPairedDevice(peer.id));
+          actions.appendChild(reconBtn);
+        }
 
         const rmBtn = document.createElement('button');
         rmBtn.type = 'button';
@@ -3479,6 +3789,9 @@
     state.messages.push(msg);
     if (opts.persist !== false) persistMessageRecord(msg);
     if (!opts.skipRender && state.route.view === 'chat') renderMessages();
+    if (!opts.skipRender && msg.kind === 'text' && state.chatModalPeerId && el['simple-chat-modal'] && !el['simple-chat-modal'].hidden) {
+      renderSimpleChatMessages(true);
+    }
     return msg;
   }
 
@@ -3878,16 +4191,164 @@
     return wrap;
   }
 
+  function createChatActionButton(peerId) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn-secondary btn-xs';
+    btn.textContent = 'Chat';
+    const unread = state.unreadCounts.get(peerId) || 0;
+    if (unread > 0) {
+      const pill = document.createElement('span');
+      pill.className = 'chat-unread-pill';
+      pill.textContent = unread > 99 ? '99+' : String(unread);
+      btn.appendChild(pill);
+    }
+    btn.addEventListener('click', () => openSimpleChat(peerId));
+    return btn;
+  }
+
+  function updateSimpleChatStatus() {
+    const peerId = state.chatModalPeerId;
+    if (!peerId || !el['simple-chat-modal'] || el['simple-chat-modal'].hidden) return;
+    const slot = state.peers.get(peerId);
+    const kp = state.knownPeers.get(peerId);
+    const connected = isPeerSlotAlive(slot);
+    if (el['simple-chat-title']) {
+      el['simple-chat-title'].textContent = (slot && slot.name) || (kp && kp.name) || 'Chat';
+    }
+    if (el['simple-chat-status']) {
+      el['simple-chat-status'].textContent = connected ? 'Connected' : 'Offline';
+    }
+    if (el['simple-chat-input']) {
+      el['simple-chat-input'].disabled = !connected;
+      el['simple-chat-input'].placeholder = connected ? 'Type a message...' : 'Device offline';
+    }
+    if (el['btn-simple-chat-send']) {
+      el['btn-simple-chat-send'].disabled = !connected;
+    }
+  }
+
+  function openSimpleChat(peerId) {
+    if (!peerId || !el['simple-chat-modal']) return;
+    state.chatModalPeerId = peerId;
+    state.unreadCounts.set(peerId, 0);
+    el['simple-chat-modal'].hidden = false;
+    updateSimpleChatStatus();
+    renderSimpleChatMessages(true);
+    if (state.route.view === 'transfers') renderTransfersPeersStrip();
+    if (state.route.view === 'devices') renderDevicesView();
+    if (el['simple-chat-input'] && !el['simple-chat-input'].disabled) {
+      setTimeout(() => { try { el['simple-chat-input'].focus(); } catch (_err) {} }, 20);
+    }
+  }
+
+  function closeSimpleChat() {
+    if (!el['simple-chat-modal'] || el['simple-chat-modal'].hidden) return;
+    el['simple-chat-modal'].hidden = true;
+    state.chatModalPeerId = null;
+  }
+
+  function renderSimpleChatMessages(scrollToBottom = false) {
+    const container = el['simple-chat-messages'];
+    const peerId = state.chatModalPeerId;
+    if (!container || !peerId) return;
+    const msgs = state.messages.filter((m) => {
+      if (!m || m.kind !== 'text' || m.deleted) return false;
+      const isOut = m.direction === 'out' && m.targetId === peerId;
+      const isIn = m.direction === 'in' && m.fromId === peerId && (!m.targetId || m.targetId === state.selfId || m.targetId === 'all');
+      return isOut || isIn;
+    });
+    container.innerHTML = '';
+    if (msgs.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'simple-chat-empty';
+      empty.textContent = 'No messages yet.';
+      container.appendChild(empty);
+      return;
+    }
+    msgs.forEach((m) => {
+      const bubble = document.createElement('div');
+      bubble.className = `simple-chat-bubble ${m.direction === 'out' ? 'is-out' : 'is-in'}`;
+      const body = document.createElement('span');
+      body.textContent = String(m.body || '');
+      const time = document.createElement('span');
+      time.className = 'simple-chat-time';
+      try {
+        time.textContent = new Date(m.timestamp || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      } catch (_err) {
+        time.textContent = '';
+      }
+      bubble.appendChild(body);
+      bubble.appendChild(time);
+      container.appendChild(bubble);
+    });
+    if (scrollToBottom) {
+      container.scrollTop = container.scrollHeight;
+    }
+  }
+
+  function sendSimpleChatMessage() {
+    const peerId = state.chatModalPeerId;
+    const input = el['simple-chat-input'];
+    if (!peerId || !input) return;
+    const text = input.value.trim();
+    if (!text) return;
+    const slot = state.peers.get(peerId);
+    if (!isPeerSlotAlive(slot) || !slot.dc || slot.dc.readyState !== 'open') {
+      updateSimpleChatStatus();
+      showToast('Device is offline');
+      return;
+    }
+    const ts = Date.now();
+    const uid = `${state.selfId}-${ts}-${state.nextLocalSeq++}`;
+    const packet = {
+      uid,
+      kind: 'text',
+      fromId: state.selfId,
+      fromName: state.selfName,
+      toneIndex: state.selfToneIndex,
+      targetId: peerId,
+      body: text,
+      ts,
+      replyTo: null,
+    };
+    const serialized = JSON.stringify(packet);
+    safeSendJson(slot.dc, packet);
+    input.value = '';
+    input.style.height = 'auto';
+    addMessage({
+      uid,
+      direction: 'out',
+      kind: 'text',
+      fromId: state.selfId,
+      fromName: state.selfName,
+      toneIndex: state.selfToneIndex,
+      targetId: peerId,
+      body: text,
+      timestamp: ts,
+      bytes: serialized.length,
+      replyTo: null,
+      reactions: {},
+    });
+    renderSimpleChatMessages(true);
+    input.focus();
+  }
+
   function renderTransfersPeersStrip() {
     const strip = el['transfers-peers-strip'];
     const sub = el['transfers-dropzone-sub'];
     const roster = getEffectiveRoster();
     const online = roster.filter((p) => p.connected);
+    const offlineReconnectable = roster.filter((p) => {
+      if (p.connected) return false;
+      const kp = state.knownPeers.get(p.id);
+      return Boolean(kp && kp.pairKey);
+    });
 
     if (sub) {
       if (online.length === 1) sub.textContent = `Sending to ${online[0].name} · Direct P2P`;
       else if (online.length > 1) sub.textContent = `Sending to all ${online.length} connected devices · Direct P2P`;
-      else sub.textContent = 'No devices connected yet · Add a device to start transferring';
+      else sub.textContent = offlineReconnectable.length > 0 ? 'Tap Reconnect below or add a device to start transferring' : 'No devices connected yet · Add a device to start transferring';
     }
 
     if (!strip) return;
@@ -3896,7 +4357,7 @@
     const list = document.createElement('div');
     list.className = 'transfer-peers-strip-list';
 
-    if (online.length === 0) {
+    if (online.length === 0 && offlineReconnectable.length === 0) {
       const empty = document.createElement('span');
       empty.className = 'muted-copy';
       empty.textContent = 'No connected devices yet — pair by QR to transfer files directly to everyone.';
@@ -3921,6 +4382,38 @@
 
         item.appendChild(iconWrap);
         item.appendChild(meta);
+        item.appendChild(createChatActionButton(peer.id));
+        list.appendChild(item);
+      });
+
+      offlineReconnectable.forEach((peer) => {
+        const isRec = state.reconnectingPeers.has(peer.id);
+        const item = document.createElement('div');
+        item.className = 'transfer-peer-item';
+
+        const iconWrap = createDeviceIconEl(false, isRec);
+
+        const meta = document.createElement('div');
+        meta.className = 'transfer-peer-meta';
+        const nm = document.createElement('span');
+        nm.className = 'transfer-peer-name';
+        nm.textContent = peer.name;
+        const st = document.createElement('span');
+        st.className = 'transfer-peer-status';
+        st.textContent = isRec ? 'Reconnecting...' : 'Offline';
+        meta.appendChild(nm);
+        meta.appendChild(st);
+
+        const reconBtn = document.createElement('button');
+        reconBtn.type = 'button';
+        reconBtn.className = 'btn-primary btn-xs';
+        reconBtn.textContent = isRec ? 'Connecting...' : 'Reconnect';
+        reconBtn.disabled = isRec;
+        reconBtn.addEventListener('click', () => reconnectToPairedDevice(peer.id));
+
+        item.appendChild(iconWrap);
+        item.appendChild(meta);
+        item.appendChild(reconBtn);
         list.appendChild(item);
       });
     }
@@ -5271,6 +5764,35 @@
       el['pip-video'].addEventListener('webkitpresentationmodechanged', onPip);
     }
 
+    // Minimal Text-Only Chat modal
+    if (el['btn-close-simple-chat']) {
+      el['btn-close-simple-chat'].addEventListener('click', closeSimpleChat);
+    }
+    if (el['simple-chat-modal']) {
+      el['simple-chat-modal'].addEventListener('click', (e) => {
+        if (e.target === el['simple-chat-modal']) closeSimpleChat();
+      });
+    }
+    if (el['simple-chat-form']) {
+      el['simple-chat-form'].addEventListener('submit', (e) => {
+        e.preventDefault();
+        sendSimpleChatMessage();
+      });
+    }
+    if (el['simple-chat-input']) {
+      el['simple-chat-input'].addEventListener('input', () => {
+        const ta = el['simple-chat-input'];
+        ta.style.height = 'auto';
+        ta.style.height = `${Math.min(120, ta.scrollHeight)}px`;
+      });
+      el['simple-chat-input'].addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          sendSimpleChatMessage();
+        }
+      });
+    }
+
     // iOS modal
     el['btn-close-ios-install'].addEventListener('click', () => { el['ios-install-modal'].hidden = true; });
     el['ios-install-modal'].addEventListener('click', (e) => { if (e.target === el['ios-install-modal']) el['ios-install-modal'].hidden = true; });
@@ -5284,6 +5806,7 @@
       } else if (e.key === 'Escape') {
         closeSearchModal();
         closeDirectQrModal();
+        closeSimpleChat();
         closeAllPopovers();
         if (el['ios-install-modal']) el['ios-install-modal'].hidden = true;
       }
@@ -5306,7 +5829,7 @@
 
     // History popstate (browser Back/Forward)
     window.addEventListener('popstate', () => applyRoute());
-    window.addEventListener('online', () => { updateNetworkIndicator(); probeAllPeersNow(); });
+    window.addEventListener('online', () => { updateNetworkIndicator(); probeAllPeersNow(); pollPairMailboxesNow(); });
     window.addEventListener('offline', () => { updateNetworkIndicator(); probeAllPeersNow(); });
   }
 
