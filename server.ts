@@ -29,15 +29,23 @@ interface RoomState {
   nextMsgSeq: number;
 }
 
-const rooms = new Map<string, RoomState>();
-const PEER_TTL_MS = 25_000;
+const rooms = new Map<string, RoomState & { pending: Map<string, SignalMessage[]> }>();
+const PEER_TTL_MS = 60_000;
+const PENDING_MSG_TTL_MS = 45_000;
+const MAX_ROOMS = 500;
+const MAX_QUEUE_PER_PEER = 120;
 
-function getOrCreateRoom(roomId: string): RoomState {
+function getOrCreateRoom(roomId: string): RoomState & { pending: Map<string, SignalMessage[]> } {
   let room = rooms.get(roomId);
   if (!room) {
+    if (rooms.size >= MAX_ROOMS) {
+      const oldestKey = rooms.keys().next().value;
+      if (oldestKey) rooms.delete(oldestKey);
+    }
     room = {
       roomId,
       peers: new Map(),
+      pending: new Map(),
       nextMsgSeq: 1,
     };
     rooms.set(roomId, room);
@@ -45,13 +53,18 @@ function getOrCreateRoom(roomId: string): RoomState {
   return room;
 }
 
-function pruneStalePeers(room: RoomState, now: number): void {
+function pruneStalePeers(room: RoomState & { pending: Map<string, SignalMessage[]> }, now: number): void {
   for (const [peerId, peer] of room.peers.entries()) {
     if (now - peer.lastSeen > PEER_TTL_MS) {
       room.peers.delete(peerId);
     }
   }
-  if (room.peers.size === 0) {
+  for (const [toId, queue] of room.pending.entries()) {
+    const fresh = queue.filter((m) => now - m.ts <= PENDING_MSG_TTL_MS);
+    if (fresh.length === 0) room.pending.delete(toId);
+    else if (fresh.length !== queue.length) room.pending.set(toId, fresh);
+  }
+  if (room.peers.size === 0 && room.pending.size === 0) {
     rooms.delete(room.roomId);
   }
 }
@@ -93,18 +106,27 @@ async function startServer() {
 
     // Re-ensure room exists after prune check
     rooms.set(roomId, room);
+    const pendingForPeer = room.pending.get(peerId) || [];
+    if (pendingForPeer.length > 0) room.pending.delete(peerId);
+
     const existing = room.peers.get(peerId);
     if (existing) {
       existing.name = name || existing.name;
       existing.toneIndex = toneIndex;
       existing.lastSeen = now;
+      if (pendingForPeer.length > 0) {
+        existing.queue.push(...pendingForPeer);
+        if (existing.queue.length > MAX_QUEUE_PER_PEER) {
+          existing.queue.splice(0, existing.queue.length - MAX_QUEUE_PER_PEER);
+        }
+      }
     } else {
       room.peers.set(peerId, {
         peerId,
         name: name || 'Device',
         toneIndex,
         lastSeen: now,
-        queue: [],
+        queue: pendingForPeer.slice(-MAX_QUEUE_PER_PEER),
       });
     }
 
@@ -128,38 +150,44 @@ async function startServer() {
       return;
     }
 
-    const room = rooms.get(roomId);
-    if (!room) {
-      res.status(404).json({ error: 'Room not active' });
-      return;
-    }
-
-    const target = room.peers.get(toId);
-    if (!target) {
-      res.json({ ok: false, delivered: false });
-      return;
-    }
+    const now = Date.now();
+    const room = getOrCreateRoom(roomId);
+    pruneStalePeers(room, now);
+    rooms.set(roomId, room);
 
     const sender = room.peers.get(fromId);
     if (sender) {
-      sender.lastSeen = Date.now();
+      sender.lastSeen = now;
     }
 
-    target.queue.push({
+    const msg: SignalMessage = {
       id: room.nextMsgSeq++,
       fromId,
       fromName,
       toId,
       payload,
-      ts: Date.now(),
-    });
+      ts: now,
+    };
 
-    // Cap per-peer queue to avoid unbounded growth
-    if (target.queue.length > 250) {
-      target.queue.splice(0, target.queue.length - 250);
+    const target = room.peers.get(toId);
+    if (!target) {
+      // Buffer briefly so a peer that hasn't re-polled yet after a server restart still receives it
+      const queue = room.pending.get(toId) || [];
+      queue.push(msg);
+      if (queue.length > MAX_QUEUE_PER_PEER) {
+        queue.splice(0, queue.length - MAX_QUEUE_PER_PEER);
+      }
+      room.pending.set(toId, queue);
+      res.json({ ok: true, delivered: false, queued: true });
+      return;
     }
 
-    res.json({ ok: true, delivered: true });
+    target.queue.push(msg);
+    if (target.queue.length > MAX_QUEUE_PER_PEER) {
+      target.queue.splice(0, target.queue.length - MAX_QUEUE_PER_PEER);
+    }
+
+    res.json({ ok: true, delivered: true, queued: false });
   });
 
   app.get('/api/signal/poll', (req, res) => {
@@ -174,6 +202,12 @@ async function startServer() {
 
     const now = Date.now();
     const room = getOrCreateRoom(roomId);
+    pruneStalePeers(room, now);
+    rooms.set(roomId, room);
+
+    const pendingForPeer = room.pending.get(peerId) || [];
+    if (pendingForPeer.length > 0) room.pending.delete(peerId);
+
     let peer = room.peers.get(peerId);
     if (!peer) {
       peer = {
@@ -181,17 +215,21 @@ async function startServer() {
         name: name || 'Device',
         toneIndex: 0,
         lastSeen: now,
-        queue: [],
+        queue: pendingForPeer.slice(-MAX_QUEUE_PER_PEER),
       };
       room.peers.set(peerId, peer);
     } else {
       if (name) peer.name = name;
       peer.lastSeen = now;
+      if (pendingForPeer.length > 0) {
+        peer.queue.push(...pendingForPeer);
+        if (peer.queue.length > MAX_QUEUE_PER_PEER) {
+          peer.queue.splice(0, peer.queue.length - MAX_QUEUE_PER_PEER);
+        }
+      }
     }
 
-    pruneStalePeers(room, now);
-
-    const messages = peer.queue.splice(0, peer.queue.length);
+    const messages = peer.queue.splice(0, peer.queue.length).filter((m) => now - m.ts <= PENDING_MSG_TTL_MS);
     res.json({
       ok: true,
       roomId,
@@ -209,7 +247,8 @@ async function startServer() {
       const room = rooms.get(roomId);
       if (room) {
         room.peers.delete(peerId);
-        if (room.peers.size === 0) {
+        room.pending.delete(peerId);
+        if (room.peers.size === 0 && room.pending.size === 0) {
           rooms.delete(roomId);
         }
       }

@@ -167,7 +167,7 @@
       autoScroll: true,
       compactBubbles: false,
       alwaysOnScreen: false,
-      autoPip: true,
+      autoPip: false,
       keepAliveAudio: true,
       desktopNotifs: false,
       showBadges: true,
@@ -2479,11 +2479,25 @@
     return pairKey ? `pair-${pairKey}` : '';
   }
 
-  function sendPairSignal(toId, payload, explicitPairKey = '') {
+  function sendPairSignal(toId, payload, explicitPairKey = '', attempt = 0) {
     const kp = state.knownPeers.get(toId);
     const pairKey = explicitPairKey || (kp && kp.pairKey) || '';
     const roomId = pairMailboxId(pairKey);
     if (!roomId || !toId) return false;
+    if (attempt === 0 && state.signalBroadcastChannel) {
+      try {
+        state.signalBroadcastChannel.postMessage({
+          kind: 'pair-signal',
+          roomId,
+          pairKey,
+          fromId: state.selfId,
+          fromName: state.selfName,
+          toneIndex: state.selfToneIndex,
+          toId,
+          payload,
+        });
+      } catch (_err) {}
+    }
     fetch('/api/signal/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2494,7 +2508,17 @@
         toId,
         payload,
       }),
-    }).catch(() => {});
+    })
+      .then((res) => {
+        if (!res.ok && attempt < 2) {
+          setTimeout(() => sendPairSignal(toId, payload, pairKey, attempt + 1), 700);
+        }
+      })
+      .catch(() => {
+        if (attempt < 2) {
+          setTimeout(() => sendPairSignal(toId, payload, pairKey, attempt + 1), 700);
+        }
+      });
     return true;
   }
 
@@ -2525,7 +2549,7 @@
       clearPeerReconnect(peerId, false);
       refreshPeerUi();
     }, timeoutMs);
-    state.reconnectingPeers.set(peerId, { startedAt: Date.now(), timeoutId, passive: true });
+    state.reconnectingPeers.set(peerId, { startedAt: Date.now(), timeoutId, passive: true, lastReqAt: 0 });
     refreshPeerUi();
     startPairListenerLoop();
   }
@@ -2557,8 +2581,42 @@
     });
   }
 
+  async function handlePairSignalMessage(kp, msg) {
+    if (!kp || !msg || !msg.fromId || msg.fromId === state.selfId || msg.fromId !== kp.id) return;
+    if (msg.payload && msg.payload.type === 'reconnect-request') {
+      const wasReconnecting = state.reconnectingPeers.has(kp.id);
+      markIncomingPairReconnect(kp.id);
+      if (state.selfId.localeCompare(kp.id) < 0) {
+        maybeStartPairOffer(kp, true);
+      } else if (!wasReconnecting) {
+        sendPairSignal(kp.id, { type: 'reconnect-ack' }, kp.pairKey);
+      }
+      return;
+    }
+    if (msg.payload && msg.payload.type === 'reconnect-ack') {
+      return;
+    }
+    if (msg.payload && msg.payload.type === 'offer') {
+      markIncomingPairReconnect(kp.id);
+    }
+    await handleIncomingMeshSignal(msg.fromId, msg.fromName || kp.name, typeof msg.toneIndex === 'number' ? msg.toneIndex : (kp.toneIndex || 0), msg.payload, kp.pairKey);
+  }
+
   function startSignalingForRoom(_roomId) {
     stopSignalingLoops();
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        const bc = new BroadcastChannel('lanbridge-pair-signal');
+        bc.onmessage = (evt) => {
+          const data = evt && evt.data;
+          if (!data || data.kind !== 'pair-signal' || data.toId !== state.selfId) return;
+          const kp = state.knownPeers.get(data.fromId);
+          if (!kp || !kp.pairKey || kp.pairKey !== data.pairKey) return;
+          handlePairSignalMessage(kp, data);
+        };
+        state.signalBroadcastChannel = bc;
+      } catch (_err) {}
+    }
     startPairListenerLoop();
   }
 
@@ -2605,34 +2663,20 @@
           const res = await fetch(url, { cache: 'no-store' });
           if (!res.ok) continue;
           const data = await res.json();
+          const recEntry = state.reconnectingPeers.get(kp.id);
+          if (recEntry && !recEntry.passive && Date.now() - (recEntry.lastReqAt || 0) >= 4000) {
+            recEntry.lastReqAt = Date.now();
+            sendPairSignal(kp.id, { type: 'reconnect-request' }, kp.pairKey);
+          }
           if (data && Array.isArray(data.peers)) {
             const peerPresent = data.peers.some((p) => p && p.peerId === kp.id);
-            if (peerPresent && state.reconnectingPeers.has(kp.id)) {
+            if (peerPresent && recEntry) {
               maybeStartPairOffer(kp);
             }
           }
           if (data && Array.isArray(data.messages)) {
             for (let j = 0; j < data.messages.length; j++) {
-              const msg = data.messages[j];
-              if (!msg || !msg.fromId || msg.fromId === state.selfId) continue;
-              if (msg.fromId !== kp.id) continue;
-              if (msg.payload && msg.payload.type === 'reconnect-request') {
-                const wasReconnecting = state.reconnectingPeers.has(kp.id);
-                markIncomingPairReconnect(kp.id);
-                if (state.selfId.localeCompare(kp.id) < 0) {
-                  maybeStartPairOffer(kp, true);
-                } else if (!wasReconnecting) {
-                  sendPairSignal(kp.id, { type: 'reconnect-ack' }, kp.pairKey);
-                }
-                continue;
-              }
-              if (msg.payload && msg.payload.type === 'reconnect-ack') {
-                continue;
-              }
-              if (msg.payload && msg.payload.type === 'offer') {
-                markIncomingPairReconnect(kp.id);
-              }
-              await handleIncomingMeshSignal(msg.fromId, msg.fromName || kp.name, kp.toneIndex || 0, msg.payload, kp.pairKey);
+              await handlePairSignalMessage(kp, data.messages[j]);
             }
           }
         } catch (_err) {}
@@ -2677,16 +2721,23 @@
     }
     clearPeerReconnect(peerId, false);
     const timeoutId = setTimeout(() => {
-      if (!state.reconnectingPeers.has(peerId)) return;
+      const entry = state.reconnectingPeers.get(peerId);
+      if (!entry) return;
       clearPeerReconnect(peerId, false);
       const slot = state.peers.get(peerId);
       if (!isPeerSlotAlive(slot)) {
-        showToast(`Could not reach ${kp.name} — make sure LanBridge is open on both devices`);
+        if (entry.serverUnreachable) {
+          showToast('Server is offline — use QR pairing to reconnect directly');
+          navigate('/people');
+        } else {
+          showToast(`Could not reach ${kp.name} — make sure LanBridge is open on both devices`);
+        }
         refreshPeerUi();
       }
-    }, 30000);
-    state.reconnectingPeers.set(peerId, { startedAt: Date.now(), timeoutId });
+    }, 35000);
+    state.reconnectingPeers.set(peerId, { startedAt: Date.now(), timeoutId, passive: false, lastReqAt: Date.now(), serverUnreachable: false });
     refreshPeerUi();
+    startPairListenerLoop();
 
     try {
       const res = await fetch('/api/signal/join', {
@@ -2706,13 +2757,13 @@
       if (peerPresent && state.selfId.localeCompare(peerId) < 0) {
         maybeStartPairOffer(kp, true);
       }
-      startPairListenerLoop();
       pollPairMailboxesNow();
       showToast(`Reconnecting to ${kp.name}...`);
     } catch (_err) {
-      clearPeerReconnect(peerId, false);
-      showToast('Reconnect server unavailable — use QR pairing offline');
-      refreshPeerUi();
+      const entry = state.reconnectingPeers.get(peerId);
+      if (entry) entry.serverUnreachable = true;
+      sendPairSignal(peerId, { type: 'reconnect-request' }, kp.pairKey);
+      showToast('Reconnect server is offline — retrying automatically (or use QR pairing)');
     }
   }
 
@@ -3361,10 +3412,6 @@
 
     await requestWakeLock();
     startSignalingForRoom(roomId);
-    if (state.prefs.autoPip && !state.pipDismissedByUser) {
-      state.miniplayerOpen = true;
-      startKeepAliveHeartbeat();
-    }
     ensurePipStreamReady();
     registerAutoPipMediaSession();
     syncMiniplayerUi();
@@ -5206,7 +5253,6 @@
   function armAutoPipMedia() {
     if (!state.prefs.autoPip || state.pipDismissedByUser) return;
     if (!state.roomId && !state.miniplayerOpen) return;
-    if (state.roomId) state.miniplayerOpen = true;
     ensurePipStreamReady();
     if (state.pipStream) attachSilentAudioTrackIfPossible(state.pipStream);
     if (state.pipAudioCtx && state.pipAudioCtx.state === 'suspended') {
@@ -5224,7 +5270,6 @@
     if (!state.roomId && !state.miniplayerOpen) return;
     const v = el['pip-video'];
     if (!v || isInSystemPip()) return;
-    state.miniplayerOpen = true;
     ensurePipStreamReady();
     syncMiniplayerUi();
     if (!isSystemPipSupported()) return;
@@ -5270,7 +5315,6 @@
     if (el['miniplayer-status-label']) {
       const online = getOnlinePeerCount();
       if (active) el['miniplayer-status-label'].textContent = `${online} connected · PiP on`;
-      else if (state.prefs.autoPip) el['miniplayer-status-label'].textContent = `${online} connected · Auto-PiP`;
       else el['miniplayer-status-label'].textContent = `${online} connected`;
     }
     if (el['btn-pip-toggle']) el['btn-pip-toggle'].textContent = active ? 'Exit PiP' : 'Float';
@@ -5708,7 +5752,6 @@
         savePreferences();
         if (state.prefs.autoPip) {
           state.pipDismissedByUser = false;
-          if (state.roomId) showMiniplayer();
         }
         syncMiniplayerUi();
       });
@@ -5782,7 +5825,7 @@
 
     // Miniplayer & PiP events
     el['btn-pip-toggle'].addEventListener('click', toggleSystemPip);
-    el['btn-miniplayer-close'].addEventListener('click', () => hideMiniplayer({ forceExitPip: true }));
+    el['btn-miniplayer-close'].addEventListener('click', () => hideMiniplayer({ forceExitPip: true, userDismissed: true }));
     if (el['pip-video']) {
       const onPip = () => {
         const active = isInSystemPip();
