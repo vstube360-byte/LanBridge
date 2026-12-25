@@ -182,6 +182,7 @@
   const IDS = [
     'app-shell','sidebar-backdrop','app-sidebar','brand-home-link','btn-close-sidebar',
     'sidebar-room-card','sidebar-room-name','sidebar-room-dot','sidebar-room-status',
+    'btn-live-health-check','live-health-dot','live-health-label',
     'btn-toggle-channels-sec','sidebar-channels-body','nav-everyone','nav-everyone-sub','unread-everyone',
     'btn-toggle-dms-sec','btn-sidebar-new-dm','sidebar-dms-body',
     'nav-devices','sidebar-online-count','nav-transfers','sidebar-active-transfers','nav-settings',
@@ -1391,6 +1392,7 @@
         : 'Ready · Add a device to transfer files';
     }
     if (el['settings-connection-summary']) el['settings-connection-summary'].textContent = text;
+    updateHeroHealthIndicator(false);
     syncMiniplayerUi();
   }
 
@@ -2877,6 +2879,90 @@
     }
   }
 
+  function getPeerHealthInfo(slot) {
+    if (!slot || !isPeerSlotAlive(slot)) {
+      return { cls: 'is-stale', text: 'Offline' };
+    }
+    const missed = slot.missedPings || 0;
+    const pongAge = slot.lastPongAt ? Date.now() - slot.lastPongAt : Infinity;
+    if (missed >= 2) {
+      return { cls: 'is-stale', text: `No reply (${missed}/3)` };
+    }
+    if (missed === 1 && pongAge > 6500) {
+      return { cls: 'is-checking', text: 'Checking...' };
+    }
+    if (typeof slot.rttMs === 'number' && slot.rttMs > 250) {
+      return { cls: 'is-slow', text: `Slow · ${slot.rttMs} ms` };
+    }
+    if (typeof slot.rttMs === 'number') {
+      return { cls: 'is-ok', text: `Alive · ${slot.rttMs} ms` };
+    }
+    return { cls: 'is-checking', text: 'Checking...' };
+  }
+
+  function pulseHealthDotElement(dotEl) {
+    if (!dotEl) return;
+    dotEl.classList.remove('is-pulsing');
+    void dotEl.offsetWidth;
+    dotEl.classList.add('is-pulsing');
+  }
+
+  function updatePeerHealthDom(slot, pulse = false) {
+    if (!slot || !slot.id) return;
+    const info = getPeerHealthInfo(slot);
+    document.querySelectorAll(`[data-peer-health-dot="${CSS.escape(slot.id)}"]`).forEach((dot) => {
+      dot.className = `live-health-dot ${info.cls}`;
+      if (pulse) pulseHealthDotElement(dot);
+    });
+    document.querySelectorAll(`[data-peer-health-text="${CSS.escape(slot.id)}"]`).forEach((txt) => {
+      txt.textContent = info.text;
+    });
+  }
+
+  function updateHeroHealthIndicator(pulse = false) {
+    const btn = el['btn-live-health-check'];
+    const dot = el['live-health-dot'];
+    const label = el['live-health-label'];
+    if (!btn || !dot || !label) return;
+    const aliveSlots = [];
+    state.peers.forEach((s) => { if (isPeerSlotAlive(s)) aliveSlots.push(s); });
+    if (aliveSlots.length === 0) {
+      btn.hidden = true;
+      return;
+    }
+    btn.hidden = false;
+    const now = Date.now();
+    let worstCls = 'is-ok';
+    let maxMissed = 0;
+    let hasOverduePing = false;
+    let maxRtt = null;
+    aliveSlots.forEach((s) => {
+      const m = s.missedPings || 0;
+      const pongAge = s.lastPongAt ? now - s.lastPongAt : Infinity;
+      if (m > maxMissed) maxMissed = m;
+      if (m === 1 && pongAge > 6500) hasOverduePing = true;
+      if (typeof s.rttMs === 'number' && (maxRtt === null || s.rttMs > maxRtt)) maxRtt = s.rttMs;
+    });
+    if (maxMissed >= 2) {
+      worstCls = 'is-stale';
+      label.textContent = `No reply (${maxMissed}/3)`;
+    } else if (hasOverduePing) {
+      worstCls = 'is-checking';
+      label.textContent = 'Checking...';
+    } else if (maxRtt !== null && maxRtt > 250) {
+      worstCls = 'is-slow';
+      label.textContent = `Slow · ${maxRtt} ms`;
+    } else if (maxRtt !== null) {
+      worstCls = 'is-ok';
+      label.textContent = `Alive · ${maxRtt} ms`;
+    } else {
+      worstCls = 'is-checking';
+      label.textContent = 'Checking...';
+    }
+    dot.className = `live-health-dot ${worstCls}`;
+    if (pulse) pulseHealthDotElement(dot);
+  }
+
   function probePeerSlot(slot) {
     if (!slot || !slot.dc) return;
     if (slot.dc.readyState === 'closing' || slot.dc.readyState === 'closed') {
@@ -2888,7 +2974,10 @@
       return;
     }
     if (slot.connected && slot.dc.readyState === 'open') {
-      const ok = safeSendJson(slot.dc, { kind: 'ping', ts: Date.now() });
+      const now = Date.now();
+      slot.lastPingSentAt = now;
+      const ok = safeSendJson(slot.dc, { kind: 'ping', ts: now });
+      updatePeerHealthDom(slot, true);
       if (!ok) {
         slot.missedPings = (slot.missedPings || 0) + 1;
         if (slot.missedPings >= 2) closePeerSlot(slot.id, false);
@@ -2898,6 +2987,7 @@
 
   function probeAllPeersNow() {
     Array.from(state.peers.values()).forEach((slot) => probePeerSlot(slot));
+    updateHeroHealthIndicator(true);
     refreshPeerUi();
   }
 
@@ -3012,6 +3102,9 @@
       incomingFiles: new Map(),
       pendingCandidates: [],
       lastActivityAt: Date.now(),
+      lastPingSentAt: 0,
+      lastPongAt: 0,
+      rttMs: null,
       missedPings: 0,
       disconnectTimer: null,
     };
@@ -3166,7 +3259,18 @@
       try { packet = JSON.parse(evt.data); } catch (_err) { return; }
 
       if (packet.kind === 'ping') { safeSendJson(dc, { kind: 'pong', ts: packet.ts || Date.now() }); return; }
-      if (packet.kind === 'pong') { refreshConnectionStatus(); return; }
+      if (packet.kind === 'pong') {
+        const now = Date.now();
+        slot.lastPongAt = now;
+        const sentTs = Number(packet.ts);
+        if (Number.isFinite(sentTs) && sentTs > 0 && now >= sentTs && now - sentTs < 30000) {
+          slot.rttMs = Math.max(1, Math.round(now - sentTs));
+        }
+        updatePeerHealthDom(slot, true);
+        updateHeroHealthIndicator(true);
+        refreshConnectionStatus();
+        return;
+      }
 
       if (packet.kind === 'pair-key' && typeof packet.pairKey === 'string' && packet.pairKey.length >= 16) {
         const kp = ensureKnownPeer(slot.id, slot.name, slot.toneIndex);
@@ -3600,11 +3704,23 @@
         nm.textContent = peer.name;
         const meta = document.createElement('span');
         meta.className = 'device-row-meta';
-        meta.textContent = peer.connected
-          ? 'Connected via WebRTC'
-          : peer.connecting
-          ? 'Reconnecting...'
-          : 'Offline';
+        if (peer.connected) {
+          const slot = state.peers.get(peer.id);
+          const health = getPeerHealthInfo(slot);
+          const line = document.createElement('span');
+          line.className = 'peer-health-line';
+          const hDot = document.createElement('span');
+          hDot.className = `live-health-dot ${health.cls}`;
+          hDot.setAttribute('data-peer-health-dot', peer.id);
+          const hTxt = document.createElement('span');
+          hTxt.setAttribute('data-peer-health-text', peer.id);
+          hTxt.textContent = health.text;
+          line.appendChild(hDot);
+          line.appendChild(hTxt);
+          meta.appendChild(line);
+        } else {
+          meta.textContent = peer.connecting ? 'Reconnecting...' : 'Offline';
+        }
         info.appendChild(nm);
         info.appendChild(meta);
 
@@ -4440,8 +4556,17 @@
         nm.className = 'transfer-peer-name';
         nm.textContent = peer.name;
         const st = document.createElement('span');
-        st.className = 'transfer-peer-status';
-        st.textContent = 'Connected';
+        st.className = 'transfer-peer-status peer-health-line';
+        const slot = state.peers.get(peer.id);
+        const health = getPeerHealthInfo(slot);
+        const hDot = document.createElement('span');
+        hDot.className = `live-health-dot ${health.cls}`;
+        hDot.setAttribute('data-peer-health-dot', peer.id);
+        const hTxt = document.createElement('span');
+        hTxt.setAttribute('data-peer-health-text', peer.id);
+        hTxt.textContent = health.text;
+        st.appendChild(hDot);
+        st.appendChild(hTxt);
         meta.appendChild(nm);
         meta.appendChild(st);
 
@@ -5120,13 +5245,16 @@
             return;
           }
           open++;
+          s.lastPingSentAt = now;
           const ok = safeSendJson(s.dc, { kind: 'ping', ts: now });
           s.missedPings = (s.missedPings || 0) + 1;
+          updatePeerHealthDom(s, true);
           if (!ok && s.missedPings >= 2) {
             toClose.push(s.id);
           }
         }
       });
+      if (open > 0) updateHeroHealthIndicator(true);
       toClose.forEach((id) => closePeerSlot(id, false));
       if (open === 0 && !state.miniplayerOpen && !state.prefs.alwaysOnScreen && state.peers.size === 0) {
         stopKeepAliveHeartbeat(true);
@@ -5516,6 +5644,12 @@
     });
     el['btn-clear-notifs'].addEventListener('click', () => { state.notifications = []; renderNotificationsPanel(); });
     el['btn-dock-aos'].addEventListener('click', () => setAlwaysOnScreen(!state.prefs.alwaysOnScreen));
+    if (el['btn-live-health-check']) {
+      el['btn-live-health-check'].addEventListener('click', () => {
+        probeAllPeersNow();
+        showToast('Checked connection');
+      });
+    }
     el['btn-dock-pip'].addEventListener('click', () => { if (state.miniplayerOpen) hideMiniplayer({ forceExitPip: true }); else showMiniplayer(); });
 
     // Top bar global search (Ctrl+K)

@@ -3350,3 +3350,79 @@ html[data-theme='light'] .avatar-tone-4 { color: #0e7490; }
   }
 }
 
+/* Live WebRTC Heartbeat Health Indicator */
+.live-health-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: border-color var(--t-fast), color var(--t-fast);
+}
+.live-health-trigger:hover {
+  border-color: var(--border-strong, var(--accent-border));
+  color: var(--text-primary);
+}
+.live-health-dot {
+  position: relative;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+.live-health-dot.is-ok {
+  background: #22c55e;
+}
+.live-health-dot.is-slow,
+.live-health-dot.is-checking {
+  background: #f59e0b;
+}
+.live-health-dot.is-stale {
+  background: var(--status-danger);
+}
+.live-health-dot.is-pulsing::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 999px;
+  border: 1.5px solid currentColor;
+  opacity: 0.75;
+  animation: healthPulse 0.85s ease-out 1;
+}
+.live-health-dot.is-ok.is-pulsing::after {
+  border-color: #22c55e;
+}
+.live-health-dot.is-slow.is-pulsing::after,
+.live-health-dot.is-checking.is-pulsing::after {
+  border-color: #f59e0b;
+}
+.live-health-dot.is-stale.is-pulsing::after {
+  border-color: var(--status-danger);
+}
+.peer-health-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+@keyframes healthPulse {
+  0% { transform: scale(0.75); opacity: 0.9; }
+  100% { transform: scale(1.9); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-health-dot.is-pulsing::after {
+    animation: none;
+  }
+}
+
