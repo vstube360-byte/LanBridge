@@ -108,6 +108,8 @@
     signalBroadcastChannel: null,
     serverSignalingAvailable: null,
     reconnectingPeers: new Map(), // peerId -> { startedAt, timeoutId }
+    manualDisconnects: new Set(),
+    autoReconnectTimers: new Map(),
     pairPollTimer: null,
     pairPollBusy: false,
 
@@ -2107,10 +2109,10 @@
   function triggerForegroundRecovery() {
     probeAllPeersNow();
     pollPairMailboxesNow();
-    if (state.prefs.alwaysOnScreen) {
+    if (state.prefs.alwaysOnScreen || getOnlinePeerCount() > 0) {
       requestWakeLock();
-      ensurePipStreamReady();
-      startKeepAliveAudio();
+      if (state.prefs.keepAliveAudio) startKeepAliveAudio();
+      if (state.prefs.alwaysOnScreen) ensurePipStreamReady();
       return;
     }
     if (!state.roomId) return;
@@ -2141,12 +2143,15 @@
       if (evt.persisted) triggerForegroundRecovery();
     });
 
-    // Arm PiP video + silent audio + MediaSession on the first user interaction
+    // Arm wake lock + silent keep-alive audio on interaction while connected or AOS is enabled
     const armOnce = () => {
       if (state.prefs.alwaysOnScreen) {
         requestWakeLock();
         ensurePipStreamReady();
         startKeepAliveAudio();
+      } else if (getOnlinePeerCount() > 0) {
+        requestWakeLock();
+        if (state.prefs.keepAliveAudio) startKeepAliveAudio();
       }
       armAutoPipMedia();
     };
@@ -2560,10 +2565,6 @@
     const slot = state.peers.get(toId);
     const kp = state.knownPeers.get(toId);
     const pairKey = (slot && slot.pairKey) || (kp && kp.pairKey) || '';
-    if (pairKey) {
-      sendPairSignal(toId, payload, pairKey);
-      return;
-    }
     const packet = {
       kind: 'mesh-signal',
       roomId: state.roomId,
@@ -2573,14 +2574,19 @@
       toId,
       payload,
     };
-    if (state.signalBroadcastChannel) {
-      try { state.signalBroadcastChannel.postMessage(packet); } catch (_err) {}
-    }
+    // Relay via any still-connected 3rd peer for 100% offline mesh auto-recovery
     state.peers.forEach((s) => {
-      if (s.connected && s.dc && s.dc.readyState === 'open') {
+      if (s.id !== toId && s.connected && s.dc && s.dc.readyState === 'open') {
         safeSendJson(s.dc, packet);
       }
     });
+    if (pairKey) {
+      sendPairSignal(toId, payload, pairKey);
+      return;
+    }
+    if (state.signalBroadcastChannel) {
+      try { state.signalBroadcastChannel.postMessage(packet); } catch (_err) {}
+    }
   }
 
   async function handlePairSignalMessage(kp, msg) {
@@ -2886,7 +2892,7 @@
     const missed = slot.missedPings || 0;
     const pongAge = slot.lastPongAt ? Date.now() - slot.lastPongAt : Infinity;
     if (missed >= 2) {
-      return { cls: 'is-stale', text: `No reply (${missed}/3)` };
+      return { cls: 'is-stale', text: `No reply (${missed}/5)` };
     }
     if (missed === 1 && pongAge > 6500) {
       return { cls: 'is-checking', text: 'Checking...' };
@@ -2945,7 +2951,7 @@
     });
     if (maxMissed >= 2) {
       worstCls = 'is-stale';
-      label.textContent = `No reply (${maxMissed}/3)`;
+      label.textContent = `No reply (${maxMissed}/5)`;
     } else if (hasOverduePing) {
       worstCls = 'is-checking';
       label.textContent = 'Checking...';
@@ -2991,12 +2997,95 @@
     refreshPeerUi();
   }
 
+  function triggerIceRestart(slot) {
+    if (!slot || !slot.pc || !state.peers.has(slot.id)) return;
+    if (slot.makingOffer) return;
+    const now = Date.now();
+    if (slot.lastIceRestartAt && now - slot.lastIceRestartAt < 4000) return;
+    slot.lastIceRestartAt = now;
+    // Glare-free: smaller peerId creates the ICE-restart offer; larger peerId asks via signal
+    if (state.selfId.localeCompare(slot.id) >= 0) {
+      const kp = state.knownPeers.get(slot.id);
+      if (kp && kp.pairKey) sendSignalToPeer(slot.id, { type: 'reconnect-request' });
+      return;
+    }
+    try {
+      if (typeof slot.pc.restartIce === 'function') slot.pc.restartIce();
+      slot.makingOffer = true;
+      slot.pc
+        .createOffer({ iceRestart: true })
+        .then((offer) => slot.pc.setLocalDescription(offer))
+        .then(() => {
+          const pkt = { type: 'offer', iceRestart: true, sdp: slot.pc.localDescription };
+          if (slot.dc && slot.dc.readyState === 'open') {
+            safeSendJson(slot.dc, {
+              kind: 'mesh-signal',
+              roomId: state.roomId,
+              fromId: state.selfId,
+              fromName: state.selfName,
+              toneIndex: state.selfToneIndex,
+              toId: slot.id,
+              payload: pkt,
+            });
+          }
+          sendSignalToPeer(slot.id, pkt);
+        })
+        .catch(() => {})
+        .finally(() => { slot.makingOffer = false; });
+    } catch (_err) {
+      slot.makingOffer = false;
+    }
+  }
+
+  function scheduleAutoReconnect(peerId, attempt = 0) {
+    if (!peerId || state.manualDisconnects.has(peerId)) return;
+    const kp = state.knownPeers.get(peerId);
+    if (!kp || !kp.pairKey) return;
+    const existing = state.peers.get(peerId);
+    if (isPeerSlotAlive(existing)) return;
+    const prev = state.autoReconnectTimers.get(peerId);
+    if (prev) clearTimeout(prev);
+    const delays = [1500, 3000, 6000, 10000, 15000];
+    const delay = delays[Math.min(attempt, delays.length - 1)];
+    const t = setTimeout(() => {
+      state.autoReconnectTimers.delete(peerId);
+      if (state.manualDisconnects.has(peerId)) return;
+      const curKp = state.knownPeers.get(peerId);
+      if (!curKp || !curKp.pairKey) return;
+      const curSlot = state.peers.get(peerId);
+      if (isPeerSlotAlive(curSlot)) return;
+      // Silent retry via BroadcastChannel, 3rd-peer mesh, and server mailbox if reachable
+      sendSignalToPeer(peerId, { type: 'reconnect-request' });
+      if (state.selfId.localeCompare(peerId) < 0) maybeStartPairOffer(curKp, false);
+      pollPairMailboxesNow();
+      if (attempt < 12) scheduleAutoReconnect(peerId, attempt + 1);
+    }, delay);
+    state.autoReconnectTimers.set(peerId, t);
+  }
+
   function handlePeerTransportStateChange(slot) {
     if (!slot || !slot.pc || !state.peers.has(slot.id)) return;
     const cs = slot.pc.connectionState;
     const is = slot.pc.iceConnectionState;
 
-    if (cs === 'failed' || cs === 'closed' || is === 'failed' || is === 'closed') {
+    if (cs === 'closed' || is === 'closed') {
+      closePeerSlot(slot.id, false);
+      return;
+    }
+
+    if (cs === 'failed' || is === 'failed') {
+      if (!slot.iceRestartAttempted) {
+        slot.iceRestartAttempted = true;
+        triggerIceRestart(slot);
+        if (!slot.disconnectTimer) {
+          slot.disconnectTimer = setTimeout(() => {
+            slot.disconnectTimer = null;
+            if (!state.peers.has(slot.id)) return;
+            if (!isPeerSlotAlive(slot)) closePeerSlot(slot.id, false);
+          }, 8000);
+        }
+        return;
+      }
       closePeerSlot(slot.id, false);
       return;
     }
@@ -3006,17 +3095,19 @@
       if (kp) kp.connected = false;
       refreshPeerUi();
       probePeerSlot(slot);
+      triggerIceRestart(slot);
       if (!slot.disconnectTimer) {
         slot.disconnectTimer = setTimeout(() => {
           slot.disconnectTimer = null;
           if (!state.peers.has(slot.id)) return;
           if (!isPeerSlotAlive(slot)) closePeerSlot(slot.id, false);
-        }, 6000);
+        }, 15000);
       }
       return;
     }
 
     if (cs === 'connected' || is === 'connected' || is === 'completed') {
+      slot.iceRestartAttempted = false;
       clearPeerDisconnectTimer(slot);
       if (slot.connected && slot.dc && slot.dc.readyState === 'open') {
         const kp = state.knownPeers.get(slot.id);
@@ -3074,7 +3165,14 @@
     if (kp) kp.connected = false;
 
     if (wasConnected && !suppressNotice) {
-      showToast(`${slot.name} went offline`);
+      showToast(`${slot.name} disconnected — trying to reconnect...`);
+    }
+    if (!suppressNotice && !state.manualDisconnects.has(peerId)) {
+      scheduleAutoReconnect(peerId, 0);
+    }
+    if (getOnlinePeerCount() === 0 && !state.prefs.alwaysOnScreen && !state.miniplayerOpen) {
+      stopKeepAliveAudio();
+      releaseWakeLock();
     }
     refreshPeerUi();
   }
@@ -3148,7 +3246,8 @@
     if (!payload || !fromId || fromId === state.selfId) return;
     ensureKnownPeer(fromId, fromName, toneIndex);
     let slot = state.peers.get(fromId);
-    if (payload.type === 'offer' && slot && !isPeerSlotAlive(slot) && slot.pc && slot.pc.signalingState !== 'have-local-offer') {
+    const isIceRestart = payload.type === 'offer' && payload.iceRestart === true;
+    if (payload.type === 'offer' && !isIceRestart && slot && !isPeerSlotAlive(slot) && slot.pc && slot.pc.signalingState !== 'have-local-offer') {
       closePeerSlot(fromId, true);
       slot = null;
     }
@@ -3160,12 +3259,24 @@
 
     try {
       if (payload.type === 'offer' && payload.sdp) {
-        if (isPeerSlotAlive(slot)) return;
+        if (!isIceRestart && isPeerSlotAlive(slot)) return;
         await slot.pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
         await flushPendingCandidates(slot);
         const answer = await slot.pc.createAnswer();
         await slot.pc.setLocalDescription(answer);
-        sendSignalToPeer(fromId, { type: 'answer', sdp: slot.pc.localDescription });
+        const ansPkt = { type: 'answer', sdp: slot.pc.localDescription };
+        if (isIceRestart && slot.dc && slot.dc.readyState === 'open') {
+          safeSendJson(slot.dc, {
+            kind: 'mesh-signal',
+            roomId: state.roomId,
+            fromId: state.selfId,
+            fromName: state.selfName,
+            toneIndex: state.selfToneIndex,
+            toId: fromId,
+            payload: ansPkt,
+          });
+        }
+        sendSignalToPeer(fromId, ansPkt);
       } else if (payload.type === 'answer' && payload.sdp) {
         if (slot.pc.signalingState === 'have-local-offer') {
           await slot.pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
@@ -3226,7 +3337,12 @@
         .map((m) => m.uid);
       safeSendJson(dc, { kind: 'history-digest', uids: recentUids });
 
+      state.manualDisconnects.delete(slot.id);
+      const prevAuto = state.autoReconnectTimers.get(slot.id);
+      if (prevAuto) { clearTimeout(prevAuto); state.autoReconnectTimers.delete(slot.id); }
       startKeepAliveHeartbeat();
+      requestWakeLock();
+      if (state.prefs.keepAliveAudio) startKeepAliveAudio();
       refreshPeerUi();
       resetPeopleQrPanels();
       if (!wasConnected) {
@@ -3336,7 +3452,12 @@
 
       if (packet.kind === 'mesh-signal') {
         if (packet.toId === state.selfId && packet.fromId) {
-          handleIncomingMeshSignal(packet.fromId, packet.fromName || 'Peer', packet.toneIndex || 0, packet.payload);
+          if (packet.payload && packet.payload.type === 'reconnect-request') {
+            const kp = state.knownPeers.get(packet.fromId);
+            if (kp) handlePairSignalMessage(kp, packet);
+          } else {
+            handleIncomingMeshSignal(packet.fromId, packet.fromName || 'Peer', packet.toneIndex || 0, packet.payload);
+          }
         } else if (packet.toId) {
           const targetSlot = state.peers.get(packet.toId);
           if (targetSlot && targetSlot.connected && targetSlot.dc && targetSlot.dc.readyState === 'open') {
@@ -3551,6 +3672,9 @@
 
   async function leaveAndForgetRoom() {
     const oldStore = state.roomId || DEFAULT_LOCAL_STORE_ID;
+    state.knownPeers.forEach((_kp, id) => state.manualDisconnects.add(id));
+    state.autoReconnectTimers.forEach((t) => clearTimeout(t));
+    state.autoReconnectTimers.clear();
     stopDevicesScanner();
     closeAllPeerConnections();
     state.knownPeers.clear();
@@ -3617,6 +3741,9 @@
 
   async function removePeerById(peerId) {
     if (!peerId) return;
+    state.manualDisconnects.add(peerId);
+    const prevAuto = state.autoReconnectTimers.get(peerId);
+    if (prevAuto) { clearTimeout(prevAuto); state.autoReconnectTimers.delete(peerId); }
     clearPeerReconnect(peerId, true);
     closePeerSlot(peerId, true);
     state.peers.delete(peerId);
@@ -5240,16 +5367,19 @@
         }
         if (s.connected && s.dc.readyState === 'open') {
           const idleMs = now - (s.lastActivityAt || now);
-          if ((s.missedPings || 0) >= 3 && idleMs > 12000) {
+          if ((s.missedPings || 0) >= 5 && idleMs > 22000) {
             toClose.push(s.id);
             return;
+          }
+          if ((s.missedPings || 0) === 2) {
+            triggerIceRestart(s);
           }
           open++;
           s.lastPingSentAt = now;
           const ok = safeSendJson(s.dc, { kind: 'ping', ts: now });
           s.missedPings = (s.missedPings || 0) + 1;
           updatePeerHealthDom(s, true);
-          if (!ok && s.missedPings >= 2) {
+          if (!ok && s.missedPings >= 3) {
             toClose.push(s.id);
           }
         }
