@@ -1,0 +1,58 @@
+export const el = {};
+
+export const IDS = [
+  'app-shell','sidebar-backdrop','app-sidebar','brand-home-link','btn-close-sidebar',
+  'sidebar-room-card','sidebar-room-name','sidebar-room-dot','sidebar-room-status',
+  'btn-live-health-check','live-health-dot','live-health-label',
+  'btn-toggle-channels-sec','sidebar-channels-body','nav-everyone','nav-everyone-sub','unread-everyone',
+  'btn-toggle-dms-sec','btn-sidebar-new-dm','sidebar-dms-body',
+  'nav-devices','sidebar-online-count','nav-transfers','sidebar-active-transfers','nav-settings',
+  'btn-self-profile','dock-self-avatar','dock-self-initials','dock-self-name','dock-self-status',
+  'btn-open-notifications','notif-unread-dot','btn-dock-aos','btn-dock-pip',
+  'btn-open-sidebar','btn-global-search',
+  'view-chat','chat-layout','btn-chat-back-mobile','chat-title','chat-subtitle',
+  'btn-filter-all','btn-filter-files','btn-mute-convo','btn-toggle-members',
+  'chat-feed-wrap','chat-empty-state','chat-empty-title','chat-empty-copy','chat-empty-actions',
+  'btn-empty-pair-qr','chat-messages','drag-overlay',
+  'composer-shell','reply-banner','reply-banner-author','reply-banner-snippet','btn-cancel-reply',
+  'btn-attach-file','chat-file-input','composer-input','btn-emoji-picker','btn-send-msg',
+  'members-panel','btn-close-members-mobile','members-list','btn-members-add-user',
+  'view-devices',
+  'people-offer-idle','btn-people-show-qr','people-offer-loading','people-offer-ready',
+  'people-offer-qr-canvas','people-offer-meta','people-offer-ice-warning',
+  'btn-people-scan-answer','btn-people-upload-answer','btn-people-regen-qr','people-answer-file-input',
+  'devices-scanner-box','devices-scan-video','devices-scan-status',
+  'btn-devices-toggle-scan','btn-devices-upload-qr','devices-qr-file-input',
+  'devices-answer-wrap','devices-answer-qr-canvas','devices-answer-code',
+  'people-rooms-list',
+  'view-transfers','btn-transfers-add-people','btn-transfers-send','transfers-peers-strip','transfers-dropzone','transfers-dropzone-sub',
+  'stat-tx-total','stat-tx-active','stat-tx-complete','stat-tx-bytes',
+  'transfers-empty','transfers-empty-title','transfers-empty-copy','btn-transfers-empty-cta','transfers-grid',
+  'view-search','page-search-input','page-search-results',
+  'view-settings','settings-avatar-preview','btn-settings-upload-avatar','btn-settings-remove-avatar','settings-avatar-input','settings-display-name','settings-username','settings-custom-status',
+  'toggle-auto-scroll','toggle-compact-bubbles','toggle-aos','toggle-auto-pip','toggle-keepalive-audio','btn-settings-pip',
+  'settings-sw-status','settings-network-status','settings-wakelock-status','btn-settings-offline','btn-settings-install',
+  'accent-swatches','input-custom-accent',
+  'toggle-notif-desktop','notif-permission-label','toggle-notif-badges','btn-request-notif-perm','settings-muted-list',
+  'settings-peer-id','settings-role-summary','settings-connection-summary','btn-settings-open-devices',
+  'settings-storage-estimate','settings-msg-count','btn-settings-clear','btn-settings-leave',
+  'view-notfound',
+  'search-modal','modal-search-input','btn-close-search-modal','btn-search-open-full','modal-search-results',
+  'direct-qr-modal','btn-close-direct-qr','direct-step-prep','direct-step-qr','direct-step-scan',
+  'host-qr-meta','host-qr-canvas','host-ice-warning',
+  'btn-host-open-scanner','btn-host-upload-qr','btn-host-save-qr','host-qr-file-input',
+  'host-offer-text','btn-copy-offer','host-answer-paste','btn-host-apply-paste',
+  'host-scan-status','btn-host-close-scanner','host-scan-video','btn-host-scan-upload-qr',
+  'ios-install-modal','btn-close-ios-install',
+  'simple-chat-modal','simple-chat-title','simple-chat-status','btn-close-simple-chat',
+  'simple-chat-messages','simple-chat-form','simple-chat-input','btn-simple-chat-send',
+  'profile-popover','emoji-popover','notif-popover','btn-clear-notifs','notif-list','context-menu',
+  'keepalive-miniplayer','pip-canvas','pip-video','miniplayer-room-label','miniplayer-status-label','btn-pip-toggle','btn-miniplayer-close',
+  'toast-banner','meta-theme-color',
+];
+
+export function cacheDom() {
+  IDS.forEach((id) => {
+    el[id] = document.getElementById(id);
+  });
+}

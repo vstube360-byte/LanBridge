@@ -25,13 +25,17 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
 
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/css/base.css" />
+    <link rel="stylesheet" href="/css/layout.css" />
+    <link rel="stylesheet" href="/css/views.css" />
+    <link rel="stylesheet" href="/css/overlays.css" />
+    <link rel="stylesheet" href="/css/shell.css" />
 
     <!-- Local offline-cached libraries (zero external CDN calls) -->
     <script src="/vendor/pako.min.js" defer></script>
     <script src="/vendor/qrcode.js" defer></script>
     <script src="/vendor/jsQR.js" defer></script>
-    <script src="/app.js" defer></script>
+    <script type="module" src="/js/main.js"></script>
   </head>
   <body>
     <div id="app-shell" class="app-shell ft-shell">

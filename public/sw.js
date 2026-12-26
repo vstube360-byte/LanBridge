@@ -4,13 +4,11 @@
  * (pako, qrcode-generator, jsQR) so the PWA launches and operates with zero internet.
  */
 
-const CACHE_VERSION = 'lanbridge-cache-v32';
+const CACHE_VERSION = 'lanbridge-cache-v33';
 
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
-  '/styles.css',
-  '/app.js',
   '/manifest.json',
   '/icon.svg',
   '/apple-touch-icon.png',
@@ -20,9 +18,69 @@ const PRECACHE_ASSETS = [
   '/vendor/pako.min.js',
   '/vendor/qrcode.js',
   '/vendor/jsQR.js',
+  '/css/base.css',
+  '/css/layout.css',
+  '/css/views.css',
+  '/css/overlays.css',
+  '/css/shell.css',
+  '/js/main.js',
+  '/js/events.js',
+  '/js/core/config.js',
+  '/js/core/state.js',
+  '/js/core/dom.js',
+  '/js/core/theme.js',
+  '/js/core/router.js',
+  '/js/storage/db.js',
+  '/js/utils/format.js',
+  '/js/utils/pwa.js',
+  '/js/ui/notifications.js',
+  '/js/ui/settings.js',
+  '/js/ui/sidebar.js',
+  '/js/ui/popovers.js',
+  '/js/network/qr.js',
+  '/js/network/signaling.js',
+  '/js/network/mesh.js',
+  '/js/network/room.js',
+  '/js/features/devices.js',
+  '/js/features/chat.js',
+  '/js/features/transfers.js',
+  '/js/features/search.js',
+  '/js/features/keepalive.js',
 ];
 
-const APP_SHELL_PATHS = new Set(['/', '/index.html', '/styles.css', '/app.js', '/manifest.json']);
+const APP_SHELL_PATHS = new Set([
+  '/',
+  '/index.html',
+  '/manifest.json',
+  '/css/base.css',
+  '/css/layout.css',
+  '/css/views.css',
+  '/css/overlays.css',
+  '/css/shell.css',
+  '/js/main.js',
+  '/js/events.js',
+  '/js/core/config.js',
+  '/js/core/state.js',
+  '/js/core/dom.js',
+  '/js/core/theme.js',
+  '/js/core/router.js',
+  '/js/storage/db.js',
+  '/js/utils/format.js',
+  '/js/utils/pwa.js',
+  '/js/ui/notifications.js',
+  '/js/ui/settings.js',
+  '/js/ui/sidebar.js',
+  '/js/ui/popovers.js',
+  '/js/network/qr.js',
+  '/js/network/signaling.js',
+  '/js/network/mesh.js',
+  '/js/network/room.js',
+  '/js/features/devices.js',
+  '/js/features/chat.js',
+  '/js/features/transfers.js',
+  '/js/features/search.js',
+  '/js/features/keepalive.js',
+]);
 
 async function warmAllAssets() {
   const cache = await caches.open(CACHE_VERSION);

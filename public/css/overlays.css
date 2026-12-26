@@ -1,0 +1,399 @@
+/* ==========================================================================
+   Modals, Popovers, Context Menu & Notifications Drawer
+   ========================================================================== */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--bg-backdrop);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 120;
+}
+.modal-card {
+  width: 100%;
+  max-width: 560px;
+  max-height: 90dvh;
+  overflow-y: auto;
+  background: var(--bg-modal);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+  padding: 20px;
+  box-shadow: var(--shadow-lg);
+  animation: modalIn 200ms var(--ease-out);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.modal-card-lg { max-width: 680px; }
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* Floating Popover (Profile, Emoji Picker, Notifications) */
+.floating-popover {
+  position: fixed;
+  z-index: 110;
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  background: var(--bg-popover);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: popoverIn 160ms var(--ease-out);
+}
+
+.emoji-popover {
+  width: 286px;
+  padding: 10px;
+}
+.emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 3px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+.emoji-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  border-radius: 7px;
+  font-size: 18px;
+  transition: background var(--t-fast), transform var(--t-fast);
+}
+.emoji-btn:hover {
+  background: var(--bg-surface-active);
+  transform: scale(1.14);
+}
+
+/* Right-Click / Long-Press Context Menu */
+.context-menu {
+  position: fixed;
+  z-index: 150;
+  min-width: 196px;
+  max-width: calc(100vw - 16px);
+  background: var(--bg-popover);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: popoverIn 140ms var(--ease-out);
+}
+.ctx-emoji-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 6px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 3px;
+}
+.ctx-emoji-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  font-size: 16px;
+  transition: background var(--t-fast), transform var(--t-fast);
+}
+.ctx-emoji-btn:hover {
+  background: var(--bg-surface-active);
+  transform: scale(1.15);
+}
+.ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--text-primary);
+  text-align: left;
+  transition: background var(--t-fast);
+}
+.ctx-item:hover {
+  background: var(--bg-surface-active);
+}
+.ctx-item.is-danger {
+  color: var(--status-danger);
+}
+.ctx-item.is-danger:hover {
+  background: var(--status-danger-soft);
+}
+.ctx-item svg {
+  width: 15px;
+  height: 15px;
+  color: var(--text-muted);
+}
+
+/* Notification List */
+.notif-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 290px;
+  overflow-y: auto;
+}
+.notif-item {
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-hover);
+  border: 1px solid var(--border-subtle);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: background var(--t-fast);
+}
+.notif-item:hover {
+  background: var(--bg-surface-active);
+}
+.notif-item-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.notif-item-body {
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Skeleton Loader */
+.skeleton-bar {
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--bg-surface-hover) 25%, var(--bg-surface-active) 50%, var(--bg-surface-hover) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s infinite linear;
+}
+.spinner {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2.5px solid var(--border-default);
+  border-top-color: var(--accent);
+  animation: spin 0.75s linear infinite;
+}
+
+/* Floating Keep-Alive Miniplayer (Always-on HUD + iPadOS PiP) */
+.miniplayer-dock {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-popover);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--shadow-lg);
+}
+.miniplayer-video-wrap {
+  width: 84px;
+  height: 48px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: #070709;
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+.miniplayer-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.miniplayer-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 78px;
+  max-width: 126px;
+}
+.miniplayer-room {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.miniplayer-status {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.miniplayer-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Toast Banner */
+.toast-banner {
+  position: fixed;
+  left: 50%;
+  bottom: calc(20px + var(--safe-bottom));
+  transform: translateX(-50%);
+  z-index: 160;
+  padding: 9px 16px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-popover);
+  border: 1px solid var(--accent-border);
+  box-shadow: var(--shadow-lg);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  max-width: calc(100vw - 32px);
+  animation: popoverIn 180ms var(--ease-out);
+}
+
+/* Mobile Backdrop */
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(4px);
+  z-index: 35;
+}
+
+.mobile-only {
+  display: none;
+}
+
+/* ==========================================================================
+   Responsive (Tablet & Mobile Discord-Style Slide-Out Navigation)
+   ========================================================================== */
+@media (max-width: 1080px) {
+  .chat-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .members-panel {
+    position: fixed;
+    top: var(--safe-top);
+    right: 0;
+    bottom: 0;
+    width: min(280px, 84vw);
+    z-index: 45;
+    box-shadow: var(--shadow-lg);
+    transform: translateX(0);
+    transition: transform var(--t-med);
+  }
+  .chat-layout.members-collapsed .members-panel {
+    display: none;
+  }
+  .devices-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .stats-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settings-nav {
+    flex-direction: row;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    position: static;
+  }
+  .settings-nav-btn {
+    white-space: nowrap;
+    width: auto;
+  }
+}
+
+@media (max-width: 860px) {
+  .app-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sidebar {
+    position: fixed;
+    top: var(--safe-top);
+    left: 0;
+    bottom: 0;
+    width: min(286px, 86vw);
+    transform: translateX(-100%);
+    box-shadow: var(--shadow-lg);
+  }
+  .sidebar.is-open {
+    transform: translateX(0);
+  }
+  .mobile-menu-btn {
+    display: inline-flex;
+  }
+  .mobile-only {
+    display: inline-flex;
+  }
+  .top-header {
+    padding: 0 12px 0 50px;
+    justify-content: flex-start;
+  }
+  .global-search-trigger {
+    max-width: none;
+  }
+  .kbd-hint {
+    display: none;
+  }
+  .page-container {
+    padding: 18px 16px calc(32px + var(--safe-bottom));
+  }
+  .chat-subbar {
+    padding: 9px 14px;
+  }
+  .chat-subtitle {
+    display: none;
+  }
+  .msg-row {
+    padding: 10px 14px;
+    grid-template-columns: 32px minmax(0, 1fr);
+    gap: 10px;
+  }
+  .msg-avatar-btn {
+    width: 32px;
+    height: 32px;
+  }
+  .msg-hover-actions {
+    display: none; /* Mobile uses long-press context menu */
+  }
+  .composer-shell {
+    padding: 6px 10px calc(10px + var(--safe-bottom));
+  }
+  .theme-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .miniplayer-dock {
+    top: calc(var(--topbar-h) + var(--safe-top) + 8px);
+    bottom: auto;
+    right: 10px;
+    padding: 6px 8px;
+  }
+  .miniplayer-video-wrap {
+    width: 68px;
+    height: 39px;
+  }
+}
+
