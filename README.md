@@ -34,6 +34,7 @@ LanBridge is an offline-first Progressive Web App (PWA) for iPhones, iPads, and 
         ├── network/
         │   ├── qr.js           # SDP minification/compression, QR render/scan & data-channel buffers
         │   ├── signaling.js    # /api/signal/* mailbox, BroadcastChannel, reconnect & health probes
+        │   ├── shortcode.js    # 4-character pairing code lookup via /api/signal/* or BroadcastChannel
         │   ├── mesh.js         # Equal-peer RTCPeerConnection & RTCDataChannel lifecycle
         │   └── room.js         # Room creation, boot restore, leave/delete
         ├── features/
@@ -61,7 +62,10 @@ When two devices pair in LanBridge, the initiating device creates an equal-peer 
   1. Device A taps **Show My QR**, creating an ordered `local-sync` data channel, gathering local ICE candidates (`ICE_GATHER_TIMEOUT_MS = 4000`), and displaying an `LB1:Z:` (zlib-deflated) or `LB1:R:` (raw) Offer QR.
   2. Device B taps **Scan QR** (or imports/pastes the payload), applies the Offer, gathers its own ICE candidates, and shows an Answer QR.
   3. Device A scans Device B's Answer QR to complete the WebRTC handshake.
-- **Why two QR scans are needed initially**: Every fresh `RTCPeerConnection` generates single-use cryptographic DTLS certificate fingerprints (`a=fingerprint`), randomized ICE credentials (`a=ice-ufrag` / `a=ice-pwd`), and ephemeral UDP ports (`a=candidate`). Because those values cannot be reused across brand-new sessions, initial pairing requires exchanging both an Offer and an Answer.
+- **Why two QR scans are needed initially**: Every fresh `RTCPeerConnection` generates single-use cryptographic DTLS certificate fingerprints (`a=fingerprint`), randomized ICE credentials (`a=ice-ufrag` / `a=ice-pwd`), and ephemeral UDP ports (`a=candidate`). Because those values cannot be reused across brand-new sessions, initial serverless pairing requires exchanging both an Offer and an Answer.
+
+### 1b. Quick 4-Character Pairing Code (`shortcode.js`)
+A full WebRTC Offer/Answer SDP (~150–400 bytes even after minification and zlib compression) cannot mathematically fit inside 4 characters (~20 bits) without a lookup channel. Instead, when the LanBridge server (`server.ts`) is reachable — or across tabs on the same device via `BroadcastChannel` — one device can generate a temporary 4-character code from an unambiguous 32-character alphabet (`ABCDEFGHJKLMNPQRSTUVWXYZ23456789`, `1,048,576` combinations, 5-minute TTL). The second device types that single code and taps **Connect**; both devices join mailbox `code-<CODE>`, automatically exchange their full WebRTC Offer, Answer, and ICE candidates (glare-free using `selfId` comparison), establish the direct local Wi-Fi `RTCDataChannel`, exchange their permanent `pairKey`, and immediately leave the temporary code mailbox. For completely offline first-time pairing with no server, use the QR codes above.
 
 ### 2. Post-Connect Identity & `pairKey` Exchange
 As soon as `dc.onopen` fires:

@@ -35,6 +35,8 @@ export const state = {
   autoReconnectTimers: new Map(),
   pairPollTimer: null,
   pairPollBusy: false,
+  activeCodePeers: new Map(), // peerId -> 4-char pairing code
+  pairingCodeSession: null, // { code, role, expiresAt, pollTimer, tickTimer, busy, serverOk }
 
   // Chat & file workspace
   activeTarget: 'all', // 'all' | peerId

@@ -7,6 +7,7 @@ import { releaseWakeLock, requestWakeLock, startKeepAliveAudio, startKeepAliveHe
 import { handleIncomingFileChunk, handleIncomingFileEnd, handleIncomingFileStart, renderTransfersPeersStrip } from '../features/transfers.js';
 import { configureDataChannelBuffers, safeSendJson } from './qr.js';
 import { attachPeerConnectionMonitors, clearPeerDisconnectTimer, clearPeerReconnect, ensureKnownPeer, generatePairKey, getOnlinePeerCount, handlePairSignalMessage, isPeerSlotAlive, reconcileDiscoveredPeers, refreshConnectionStatus, refreshPeerUi, scheduleAutoReconnect, sendSignalToPeer, updateHeroHealthIndicator, updatePeerHealthDom } from './signaling.js';
+import { onCodePeerConnected } from './shortcode.js';
 import { idbDeleteByIndex, opfsDeleteFile, persistMessageRecord, persistRoomState } from '../storage/db.js';
 import { pushNotification, showToast } from '../ui/notifications.js';
 import { renderMembersPanel, renderSidebar } from '../ui/sidebar.js';
@@ -223,6 +224,7 @@ export function wireMeshDataChannel(slot, dc) {
     safeSendJson(dc, { kind: 'history-digest', uids: recentUids });
 
     state.manualDisconnects.delete(slot.id);
+    onCodePeerConnected(slot.id);
     const prevAuto = state.autoReconnectTimers.get(slot.id);
     if (prevAuto) { clearTimeout(prevAuto); state.autoReconnectTimers.delete(slot.id); }
     startKeepAliveHeartbeat();

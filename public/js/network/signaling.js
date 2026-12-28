@@ -7,6 +7,7 @@ import { renderDevicesView } from '../features/devices.js';
 import { renderTransfersPeersStrip } from '../features/transfers.js';
 import { closePeerSlot, createMeshPeerSlot, handleIncomingMeshSignal, maybeConnectToMeshPeer, wireMeshDataChannel } from './mesh.js';
 import { safeSendJson } from './qr.js';
+import { handleCodeBroadcastMessage, sendCodeSignal } from './shortcode.js';
 import { persistRoomState } from '../storage/db.js';
 import { showToast } from '../ui/notifications.js';
 import { setStatus } from '../ui/settings.js';
@@ -132,6 +133,11 @@ export function sendSignalToPeer(toId, payload) {
     sendPairSignal(toId, payload, pairKey);
     return;
   }
+  const activeCode = state.activeCodePeers.get(toId);
+  if (activeCode) {
+    sendCodeSignal(toId, payload, activeCode);
+    return;
+  }
   if (state.signalBroadcastChannel) {
     try { state.signalBroadcastChannel.postMessage(packet); } catch (_err) {}
   }
@@ -165,7 +171,12 @@ export function startSignalingForRoom(_roomId) {
       const bc = new BroadcastChannel('lanbridge-pair-signal');
       bc.onmessage = (evt) => {
         const data = evt && evt.data;
-        if (!data || data.kind !== 'pair-signal' || data.toId !== state.selfId) return;
+        if (!data) return;
+        if (data.kind === 'code-signal') {
+          handleCodeBroadcastMessage(data);
+          return;
+        }
+        if (data.kind !== 'pair-signal' || data.toId !== state.selfId) return;
         const kp = state.knownPeers.get(data.fromId);
         if (!kp || !kp.pairKey || kp.pairKey !== data.pairKey) return;
         handlePairSignalMessage(kp, data);

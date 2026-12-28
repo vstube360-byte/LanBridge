@@ -72,6 +72,7 @@ export const PRECACHE_URLS = [
   '/js/ui/popovers.js',
   '/js/network/qr.js',
   '/js/network/signaling.js',
+  '/js/network/shortcode.js',
   '/js/network/mesh.js',
   '/js/network/room.js',
   '/js/features/devices.js',

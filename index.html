@@ -232,6 +232,52 @@
               </div>
             </div>
 
+            <!-- Quick 4-Character Pairing Code (single one-way code via signaling server or same-device tabs) -->
+            <div class="glass-card shortcode-card">
+              <div>
+                <h2 class="card-title">Quick 4-Character Code</h2>
+                <p class="card-desc">Exchange one 4-character code instead of scanning two QR codes. Uses the LanBridge server (or same-device tabs) to connect directly over Wi-Fi — fully offline? Use QR below.</p>
+              </div>
+              <div class="shortcode-grid">
+                <div class="shortcode-pane">
+                  <div id="code-idle-wrap" class="shortcode-row">
+                    <button type="button" id="btn-code-generate" class="btn-primary btn-sm">Generate 4-Char Code</button>
+                  </div>
+                  <div id="code-active-wrap" class="shortcode-active" hidden>
+                    <div class="shortcode-code-row">
+                      <span id="code-display-value" class="shortcode-badge tabular-nums">----</span>
+                      <div class="people-qr-actions">
+                        <button type="button" id="btn-code-copy" class="btn-secondary btn-xs">Copy</button>
+                        <button type="button" id="btn-code-regen" class="btn-ghost btn-xs">New</button>
+                        <button type="button" id="btn-code-cancel" class="btn-danger btn-xs">Cancel</button>
+                      </div>
+                    </div>
+                    <p id="code-status-line" class="meta-line">Waiting for device...</p>
+                    <p id="code-timer-line" class="meta-line tabular-nums">Expires in 5:00</p>
+                  </div>
+                </div>
+
+                <form id="code-join-form" class="shortcode-pane shortcode-join" autocomplete="off">
+                  <label class="meta-line" for="code-join-input">Have a code?</label>
+                  <div class="shortcode-row">
+                    <input
+                      id="code-join-input"
+                      class="input-field shortcode-input tabular-nums"
+                      type="text"
+                      inputmode="text"
+                      maxlength="4"
+                      placeholder="7K4M"
+                      aria-label="4-character pairing code"
+                      autocapitalize="characters"
+                      spellcheck="false"
+                    />
+                    <button type="submit" id="btn-code-join" class="btn-primary btn-sm">Connect</button>
+                  </div>
+                  <p id="code-join-status" class="meta-line" hidden></p>
+                </form>
+              </div>
+            </div>
+
             <div class="devices-grid">
               <!-- Card 1: Create Offer QR & Scan Answer QR -->
               <div class="glass-card">

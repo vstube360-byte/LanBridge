@@ -7,6 +7,7 @@ import { closePeerSlot, wireMeshDataChannel } from '../network/mesh.js';
 import { configureDataChannelBuffers, decodeSignalPayload, encodeSignalPayload, inspectLocalCandidates, primeCameraPermissionForLocalIPs, renderQrToCanvas, stopCameraScanner, waitForIceGatheringComplete } from '../network/qr.js';
 import { enterRoom } from '../network/room.js';
 import { clearPeerReconnect, getPeerHealthInfo, reconnectToPairedDevice, refreshPeerUi } from '../network/signaling.js';
+import { syncShortCodeUi } from '../network/shortcode.js';
 import { persistRoomState } from '../storage/db.js';
 import { showToast } from '../ui/notifications.js';
 import { getEffectiveRoster } from '../ui/sidebar.js';
@@ -17,6 +18,7 @@ export function resetPeopleQrPanels() {
   if (el['people-offer-loading']) el['people-offer-loading'].hidden = true;
   if (el['people-offer-ready']) el['people-offer-ready'].hidden = !state.pendingDirectInvite;
   if (el['devices-answer-wrap'] && !state.pendingDirectJoin) el['devices-answer-wrap'].hidden = true;
+  syncShortCodeUi();
 }
 
 export async function removePeerById(peerId) {

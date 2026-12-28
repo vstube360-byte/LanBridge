@@ -10,6 +10,7 @@ import { enqueueFilesToSend, renderTransfersDashboard } from './features/transfe
 import { decodeQrFromImageFile, downloadCanvasAsPng, startCameraScanner, stopCameraScanner, stopDevicesScanner } from './network/qr.js';
 import { leaveAndForgetRoom } from './network/room.js';
 import { pollPairMailboxesNow, probeAllPeersNow } from './network/signaling.js';
+import { joinWithShortCode, normalizePairCode, startHostShortCode, stopShortCodeSession } from './network/shortcode.js';
 import { clearRoomStorage } from './storage/db.js';
 import { renderNotificationsPanel, showToast } from './ui/notifications.js';
 import { openEmojiPicker, openProfilePopover, positionFloatingEl } from './ui/popovers.js';
@@ -168,6 +169,23 @@ export function bindEvents() {
   });
 
   // People page (Direct WebRTC QR Offer/Answer pairing)
+  // Quick 4-Character Pairing Code
+  el['btn-code-generate'].addEventListener('click', startHostShortCode);
+  el['btn-code-regen'].addEventListener('click', startHostShortCode);
+  el['btn-code-cancel'].addEventListener('click', () => stopShortCodeSession({ leaveMailbox: true, notify: true }));
+  el['btn-code-copy'].addEventListener('click', () => {
+    const code = el['code-display-value'] ? el['code-display-value'].textContent.trim() : '';
+    if (code && code !== '----') copyText(code, `Code ${code} copied`);
+  });
+  el['code-join-input'].addEventListener('input', (e) => {
+    const norm = normalizePairCode(e.target.value);
+    if (e.target.value !== norm) e.target.value = norm;
+  });
+  el['code-join-form'].addEventListener('submit', (e) => {
+    e.preventDefault();
+    joinWithShortCode(el['code-join-input'].value);
+  });
+
   el['btn-people-show-qr'].addEventListener('click', generateInlineOfferQr);
   el['btn-people-regen-qr'].addEventListener('click', generateInlineOfferQr);
   el['btn-people-scan-answer'].addEventListener('click', () => {
