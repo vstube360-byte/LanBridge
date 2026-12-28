@@ -39,6 +39,7 @@ LanBridge is an offline-first Progressive Web App (PWA) for iPhones, iPads, and 
         │   └── room.js         # Room creation, boot restore, leave/delete
         ├── features/
         │   ├── devices.js      # Direct WebRTC QR Offer/Answer pairing & Devices view
+        │   ├── watch.js        # Watch Together live video/screen share, playback sync & progress
         │   ├── chat.js         # Chat feed, messaging & minimal text-only chat modal
         │   ├── transfers.js    # Chunked file transfers, live speed & Transfers view
         │   ├── search.js       # Global search modal & /search view

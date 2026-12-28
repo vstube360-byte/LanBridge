@@ -73,6 +73,15 @@
               <span id="sidebar-online-count" class="ft-count tabular-nums">0</span>
             </button>
 
+            <button type="button" id="nav-watch" class="ft-nav-btn" data-route="/watch">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <rect x="2" y="5" width="20" height="14" rx="2.5" />
+                <polygon points="10,9 15.5,12 10,15" fill="currentColor" stroke="none" />
+              </svg>
+              <span>Watch</span>
+              <span id="sidebar-watch-dot" class="watch-nav-dot" hidden aria-hidden="true"></span>
+            </button>
+
             <button type="button" id="nav-settings" class="ft-nav-btn" data-route="/settings">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <circle cx="12" cy="12" r="3" />
@@ -219,6 +228,101 @@
             </div>
 
             <div id="transfers-grid" class="transfers-grid" hidden></div>
+          </div>
+        </section>
+
+        <!-- ROUTE: /watch (Video Live Share & Synced Movie Watch Together) -->
+        <section id="view-watch" class="route-view" hidden>
+          <div class="page-container ft-container watch-container">
+            <div class="ft-hero-head">
+              <div>
+                <h1 class="page-title">Watch Together</h1>
+                <p class="ft-hero-subtitle">
+                  <span id="watch-status-dot" class="live-health-dot" aria-hidden="true"></span>
+                  <span id="watch-status-text">Offline</span>
+                  <span class="ft-meta-sep" aria-hidden="true">·</span>
+                  <span id="watch-peers-line">No devices connected</span>
+                </p>
+              </div>
+              <div class="ft-hero-actions">
+                <button type="button" id="btn-watch-sync-now" class="btn-secondary btn-sm">Sync Now</button>
+                <button type="button" id="btn-watch-stop" class="btn-danger btn-sm" hidden>Stop Sharing</button>
+              </div>
+            </div>
+
+            <div class="glass-card watch-stage-card">
+              <div class="watch-meta-bar">
+                <span id="watch-title-label" class="watch-title-label">Nothing playing yet</span>
+                <span id="watch-mode-badge" class="watch-mode-badge">Idle</span>
+              </div>
+
+              <div id="watch-video-stage" class="watch-video-stage">
+                <video id="watch-video" class="watch-video" playsinline webkit-playsinline preload="metadata"></video>
+
+                <div id="watch-empty-overlay" class="watch-empty-overlay">
+                  <div class="watch-empty-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                      <rect x="2" y="5" width="20" height="14" rx="2.5" />
+                      <polygon points="10,9 15.5,12 10,15" fill="currentColor" stroke="none" />
+                    </svg>
+                  </div>
+                  <p class="watch-empty-title">Start a movie night over Wi-Fi</p>
+                  <p class="watch-empty-sub">Stream a video or screen live, or both pick the same local file for full-quality synced playback.</p>
+                  <div class="watch-source-actions">
+                    <button type="button" id="btn-watch-share-file" class="btn-primary btn-sm">Share Video Live</button>
+                    <button type="button" id="btn-watch-share-screen" class="btn-secondary btn-sm">Share Screen</button>
+                    <button type="button" id="btn-watch-local-file" class="btn-secondary btn-sm">Sync Local File</button>
+                  </div>
+                </div>
+
+                <button type="button" id="watch-unmute-btn" class="watch-unmute-btn" hidden>Tap to Unmute</button>
+              </div>
+
+              <div id="watch-resume-banner" class="watch-resume-banner" hidden>
+                <span id="watch-resume-text">Resume from 00:00?</span>
+                <div class="people-qr-actions">
+                  <button type="button" id="btn-watch-resume" class="btn-primary btn-xs">Resume</button>
+                  <button type="button" id="btn-watch-resume-dismiss" class="btn-ghost btn-xs">Start Over</button>
+                </div>
+              </div>
+
+              <div id="watch-controls" class="watch-controls" hidden>
+                <div class="watch-seek-row">
+                  <span id="watch-time-cur" class="watch-time tabular-nums">00:00</span>
+                  <input id="watch-seek" class="watch-seek" type="range" min="0" max="1000" value="0" aria-label="Seek video timeline" />
+                  <span id="watch-time-dur" class="watch-time tabular-nums">00:00</span>
+                </div>
+                <div class="watch-btn-row">
+                  <div class="watch-btn-group">
+                    <button type="button" id="btn-watch-play" class="btn-primary btn-xs">Play</button>
+                    <button type="button" id="btn-watch-back10" class="btn-secondary btn-xs">-10s</button>
+                    <button type="button" id="btn-watch-fwd10" class="btn-secondary btn-xs">+10s</button>
+                  </div>
+                  <div class="watch-btn-group">
+                    <select id="watch-rate-select" class="input-field watch-rate-select" aria-label="Playback speed">
+                      <option value="0.75">0.75x</option>
+                      <option value="1" selected>1x</option>
+                      <option value="1.25">1.25x</option>
+                      <option value="1.5">1.5x</option>
+                      <option value="2">2x</option>
+                    </select>
+                    <button type="button" id="btn-watch-mute" class="btn-secondary btn-xs">Mute</button>
+                    <button type="button" id="btn-watch-fullscreen" class="btn-secondary btn-xs">Fullscreen</button>
+                  </div>
+                </div>
+              </div>
+
+              <input type="file" id="watch-live-file-input" accept="video/*" hidden />
+              <input type="file" id="watch-local-file-input" accept="video/*" hidden />
+            </div>
+
+            <div class="glass-card">
+              <div>
+                <h2 class="card-title">Saved Progress</h2>
+                <p class="card-desc">Automatically remembers where you paused so you can resume after disconnecting or refreshing.</p>
+              </div>
+              <div id="watch-progress-list" class="watch-progress-list"></div>
+            </div>
           </div>
         </section>
 
@@ -645,6 +749,13 @@
             <rect x="17" y="9" width="5" height="11" rx="1.2" />
           </svg>
           <span>Devices</span>
+        </button>
+        <button type="button" class="ft-bottom-btn" data-route="/watch" data-ft-tab="watch">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="2" y="5" width="20" height="14" rx="2.5" />
+            <polygon points="10,9 15.5,12 10,15" fill="currentColor" stroke="none" />
+          </svg>
+          <span>Watch</span>
         </button>
         <button type="button" class="ft-bottom-btn" data-route="/settings" data-ft-tab="settings">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">

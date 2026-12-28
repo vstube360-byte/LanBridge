@@ -38,6 +38,29 @@ export const state = {
   activeCodePeers: new Map(), // peerId -> 4-char pairing code
   pairingCodeSession: null, // { code, role, expiresAt, pollTimer, tickTimer, busy, serverOk }
 
+  // Watch Together (Video Live Share + Synced Playback)
+  watch: {
+    mode: 'idle', // 'idle' | 'live-file' | 'live-screen' | 'local-sync' | 'receiving'
+    title: '',
+    fileKey: '',
+    localUrl: null,
+    liveStream: null,
+    remoteStream: null,
+    remotePeerId: '',
+    remotePeerName: '',
+    duration: 0,
+    currentTime: 0,
+    paused: true,
+    playbackRate: 1,
+    syncTimer: null,
+    saveTimer: null,
+    suppressEmitUntil: 0,
+    lastRemoteSyncAt: 0,
+    isSeeking: false,
+    pendingResumeTime: 0,
+    savedList: [], // [{ fileKey, title, time, duration, updatedAt }]
+  },
+
   // Chat & file workspace
   activeTarget: 'all', // 'all' | peerId
   streamFilter: 'all', // 'all' | 'files'

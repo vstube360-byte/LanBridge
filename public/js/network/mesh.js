@@ -5,6 +5,7 @@ import { addMessage, applyReactionLocal, insertMessageObject, renderMessages, re
 import { renderDevicesView, resetPeopleQrPanels } from '../features/devices.js';
 import { releaseWakeLock, requestWakeLock, startKeepAliveAudio, startKeepAliveHeartbeat, stopKeepAliveAudio } from '../features/keepalive.js';
 import { handleIncomingFileChunk, handleIncomingFileEnd, handleIncomingFileStart, renderTransfersPeersStrip } from '../features/transfers.js';
+import { handleWatchRemoteTrack, handleWatchSyncPacket, onWatchPeerClosed, onWatchPeerConnected } from '../features/watch.js';
 import { configureDataChannelBuffers, safeSendJson } from './qr.js';
 import { attachPeerConnectionMonitors, clearPeerDisconnectTimer, clearPeerReconnect, ensureKnownPeer, generatePairKey, getOnlinePeerCount, handlePairSignalMessage, isPeerSlotAlive, reconcileDiscoveredPeers, refreshConnectionStatus, refreshPeerUi, scheduleAutoReconnect, sendSignalToPeer, updateHeroHealthIndicator, updatePeerHealthDom } from './signaling.js';
 import { onCodePeerConnected } from './shortcode.js';
@@ -60,6 +61,7 @@ export function closePeerSlot(peerId, suppressNotice = false) {
     stopKeepAliveAudio();
     releaseWakeLock();
   }
+  onWatchPeerClosed(peerId);
   refreshPeerUi();
 }
 
@@ -98,6 +100,7 @@ export function createMeshPeerSlot(peerId, name, toneIndex, pairKey = '') {
     if (evt.candidate) sendSignalToPeer(peerId, { type: 'candidate', candidate: evt.candidate });
   };
   pc.ondatachannel = (evt) => wireMeshDataChannel(slot, evt.channel);
+  pc.ontrack = (evt) => handleWatchRemoteTrack(slot, evt);
   attachPeerConnectionMonitors(slot);
   return slot;
 }
@@ -133,7 +136,9 @@ export async function handleIncomingMeshSignal(fromId, fromName, toneIndex, payl
   ensureKnownPeer(fromId, fromName, toneIndex);
   let slot = state.peers.get(fromId);
   const isIceRestart = payload.type === 'offer' && payload.iceRestart === true;
-  if (payload.type === 'offer' && !isIceRestart && slot && !isPeerSlotAlive(slot) && slot.pc && slot.pc.signalingState !== 'have-local-offer') {
+  const isMediaReneg = payload.type === 'offer' && payload.mediaRenegotiate === true;
+  const isInBandReneg = isIceRestart || isMediaReneg;
+  if (payload.type === 'offer' && !isInBandReneg && slot && !isPeerSlotAlive(slot) && slot.pc && slot.pc.signalingState !== 'have-local-offer') {
     closePeerSlot(fromId, true);
     slot = null;
   }
@@ -145,13 +150,13 @@ export async function handleIncomingMeshSignal(fromId, fromName, toneIndex, payl
 
   try {
     if (payload.type === 'offer' && payload.sdp) {
-      if (!isIceRestart && isPeerSlotAlive(slot)) return;
+      if (!isInBandReneg && isPeerSlotAlive(slot)) return;
       await slot.pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
       await flushPendingCandidates(slot);
       const answer = await slot.pc.createAnswer();
       await slot.pc.setLocalDescription(answer);
       const ansPkt = { type: 'answer', sdp: slot.pc.localDescription };
-      if (isIceRestart && slot.dc && slot.dc.readyState === 'open') {
+      if (isInBandReneg && slot.dc && slot.dc.readyState === 'open') {
         safeSendJson(slot.dc, {
           kind: 'mesh-signal',
           roomId: state.roomId,
@@ -232,6 +237,7 @@ export function wireMeshDataChannel(slot, dc) {
     if (state.prefs.keepAliveAudio) startKeepAliveAudio();
     refreshPeerUi();
     resetPeopleQrPanels();
+    onWatchPeerConnected(slot);
     if (!wasConnected) {
       showToast(`${slot.name} connected`);
       pushNotification({ title: 'Peer connected', body: `${slot.name} connected via WebRTC`, route: `/dm/${encodeURIComponent(slot.id)}`, convoKey: slot.id });
@@ -421,6 +427,10 @@ export function wireMeshDataChannel(slot, dc) {
 
     if (packet.kind === 'file-start') { handleIncomingFileStart(slot, packet); return; }
     if (packet.kind === 'file-end') { handleIncomingFileEnd(slot, packet); return; }
+    if (packet.kind === 'watch-sync' || packet.kind === 'watch-state-request' || packet.kind === 'watch-stop') {
+      handleWatchSyncPacket(slot, packet);
+      return;
+    }
 
     if (packet.kind === 'text' || packet.kind === 'json') {
       const isDm = packet.targetId && packet.targetId !== 'all';

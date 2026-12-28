@@ -13,6 +13,7 @@ export const STORAGE_KEYS = {
   PEER_ID: 'lanbridge_peer_id',
   TONE_INDEX: 'lanbridge_tone_index',
   ACTIVE_ROOM: 'lanbridge_active_room',
+  WATCH_PROGRESS: 'lanbridge_watch_progress',
 };
 
 export const IDB_NAME = 'lanbridge_db';
@@ -76,6 +77,7 @@ export const PRECACHE_URLS = [
   '/js/network/mesh.js',
   '/js/network/room.js',
   '/js/features/devices.js',
+  '/js/features/watch.js',
   '/js/features/chat.js',
   '/js/features/transfers.js',
   '/js/features/search.js',

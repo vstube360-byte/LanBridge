@@ -4,7 +4,7 @@
  * (pako, qrcode-generator, jsQR) so the PWA launches and operates with zero internet.
  */
 
-const CACHE_VERSION = 'lanbridge-cache-v34';
+const CACHE_VERSION = 'lanbridge-cache-v35';
 
 const PRECACHE_ASSETS = [
   '/',
@@ -43,6 +43,7 @@ const PRECACHE_ASSETS = [
   '/js/network/mesh.js',
   '/js/network/room.js',
   '/js/features/devices.js',
+  '/js/features/watch.js',
   '/js/features/chat.js',
   '/js/features/transfers.js',
   '/js/features/search.js',
@@ -78,6 +79,7 @@ const APP_SHELL_PATHS = new Set([
   '/js/network/mesh.js',
   '/js/network/room.js',
   '/js/features/devices.js',
+  '/js/features/watch.js',
   '/js/features/chat.js',
   '/js/features/transfers.js',
   '/js/features/search.js',

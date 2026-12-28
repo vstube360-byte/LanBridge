@@ -7,6 +7,7 @@ import { applyDirectAnswerCode, applyPairingCode, closeDirectQrModal, generateIn
 import { drawPipCanvasFrame, hideMiniplayer, isInSystemPip, setAlwaysOnScreen, showMiniplayer, startKeepAliveAudio, startKeepAliveHeartbeat, stopKeepAliveAudio, stopKeepAliveHeartbeat, syncMiniplayerUi, toggleSystemPip } from './features/keepalive.js';
 import { closeSearchModal, openSearchModal, renderSearchResults } from './features/search.js';
 import { enqueueFilesToSend, renderTransfersDashboard } from './features/transfers.js';
+import { applyWatchResume, bindWatchVideoEvents, dismissWatchResume, forceWatchSyncNow, seekWatchBy, seekWatchToPercent, setWatchPlaybackRate, startLiveScreenShare, startLiveVideoFileShare, startLocalSyncedMovie, stopWatchSession, toggleWatchFullscreen, toggleWatchMute, toggleWatchPlayPause, unmuteWatchVideo } from './features/watch.js';
 import { decodeQrFromImageFile, downloadCanvasAsPng, startCameraScanner, stopCameraScanner, stopDevicesScanner } from './network/qr.js';
 import { leaveAndForgetRoom } from './network/room.js';
 import { pollPairMailboxesNow, probeAllPeersNow } from './network/signaling.js';
@@ -167,6 +168,44 @@ export function bindEvents() {
     el['drag-overlay'].hidden = true;
     if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) enqueueFilesToSend(e.dataTransfer.files);
   });
+
+  // Watch Together (Video Live Share + Synced Movie Playback)
+  bindWatchVideoEvents();
+  if (el['btn-watch-share-file']) el['btn-watch-share-file'].addEventListener('click', () => el['watch-live-file-input'] && el['watch-live-file-input'].click());
+  if (el['btn-watch-local-file']) el['btn-watch-local-file'].addEventListener('click', () => el['watch-local-file-input'] && el['watch-local-file-input'].click());
+  if (el['btn-watch-share-screen']) el['btn-watch-share-screen'].addEventListener('click', startLiveScreenShare);
+  if (el['btn-watch-stop']) el['btn-watch-stop'].addEventListener('click', () => stopWatchSession({ notify: true, broadcast: true }));
+  if (el['btn-watch-sync-now']) el['btn-watch-sync-now'].addEventListener('click', forceWatchSyncNow);
+  if (el['btn-watch-play']) el['btn-watch-play'].addEventListener('click', toggleWatchPlayPause);
+  if (el['btn-watch-back10']) el['btn-watch-back10'].addEventListener('click', () => seekWatchBy(-10));
+  if (el['btn-watch-fwd10']) el['btn-watch-fwd10'].addEventListener('click', () => seekWatchBy(10));
+  if (el['btn-watch-mute']) el['btn-watch-mute'].addEventListener('click', toggleWatchMute);
+  if (el['watch-unmute-btn']) el['watch-unmute-btn'].addEventListener('click', unmuteWatchVideo);
+  if (el['btn-watch-fullscreen']) el['btn-watch-fullscreen'].addEventListener('click', toggleWatchFullscreen);
+  if (el['btn-watch-resume']) el['btn-watch-resume'].addEventListener('click', applyWatchResume);
+  if (el['btn-watch-resume-dismiss']) el['btn-watch-resume-dismiss'].addEventListener('click', dismissWatchResume);
+  if (el['watch-rate-select']) el['watch-rate-select'].addEventListener('change', (e) => setWatchPlaybackRate(e.target.value));
+  if (el['watch-live-file-input']) {
+    el['watch-live-file-input'].addEventListener('change', (e) => {
+      const f = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (f) startLiveVideoFileShare(f);
+    });
+  }
+  if (el['watch-local-file-input']) {
+    el['watch-local-file-input'].addEventListener('change', (e) => {
+      const f = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (f) startLocalSyncedMovie(f);
+    });
+  }
+  if (el['watch-seek']) {
+    el['watch-seek'].addEventListener('input', () => { state.watch.isSeeking = true; });
+    el['watch-seek'].addEventListener('change', (e) => {
+      state.watch.isSeeking = false;
+      seekWatchToPercent(Number(e.target.value));
+    });
+  }
 
   // People page (Direct WebRTC QR Offer/Answer pairing)
   // Quick 4-Character Pairing Code

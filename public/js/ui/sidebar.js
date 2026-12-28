@@ -63,6 +63,7 @@ export function renderSidebar() {
 
   if (el['nav-devices']) el['nav-devices'].classList.toggle('is-active', state.route.view === 'devices');
   if (el['nav-transfers']) el['nav-transfers'].classList.toggle('is-active', state.route.view === 'transfers');
+  if (el['nav-watch']) el['nav-watch'].classList.toggle('is-active', state.route.view === 'watch');
   if (el['nav-settings']) el['nav-settings'].classList.toggle('is-active', state.route.view === 'settings');
   if (el['sidebar-online-count']) el['sidebar-online-count'].textContent = String(onlineCount);
   if (el['sidebar-active-transfers']) {

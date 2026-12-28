@@ -5,6 +5,7 @@ import { renderMessages, syncReplyBanner, updateConversationHeader } from '../fe
 import { renderDevicesView } from '../features/devices.js';
 import { renderSearchResults } from '../features/search.js';
 import { renderTransfersDashboard } from '../features/transfers.js';
+import { renderWatchView } from '../features/watch.js';
 import { stopDevicesScanner } from '../network/qr.js';
 import { applySettingsCategory, syncSettingsUi } from '../ui/settings.js';
 import { renderMembersPanel, renderSidebar } from '../ui/sidebar.js';
@@ -17,6 +18,9 @@ export function parseLocation() {
   }
   if (pathname === '/people' || pathname === '/devices') {
     return { view: 'devices', target: 'all', category: 'general', query: '' };
+  }
+  if (pathname === '/watch' || pathname === '/live') {
+    return { view: 'watch', target: 'all', category: 'general', query: '' };
   }
   if (pathname === '/search') {
     return { view: 'search', target: 'all', category: 'general', query: params.get('q') || '' };
@@ -50,6 +54,7 @@ export function applyRoute({ flashUid = null } = {}) {
   el['view-chat'].hidden = route.view !== 'chat';
   el['view-devices'].hidden = route.view !== 'devices';
   el['view-transfers'].hidden = route.view !== 'transfers';
+  if (el['view-watch']) el['view-watch'].hidden = route.view !== 'watch';
   el['view-search'].hidden = route.view !== 'search';
   el['view-settings'].hidden = route.view !== 'settings';
   el['view-notfound'].hidden = route.view !== 'notfound';
@@ -70,6 +75,8 @@ export function applyRoute({ flashUid = null } = {}) {
     renderDevicesView();
   } else if (route.view === 'transfers') {
     renderTransfersDashboard();
+  } else if (route.view === 'watch') {
+    renderWatchView();
   } else if (route.view === 'search') {
     if (el['page-search-input']) el['page-search-input'].value = route.query || '';
     renderSearchResults(route.query || '', state.pageSearchCat, el['page-search-results'], false);
