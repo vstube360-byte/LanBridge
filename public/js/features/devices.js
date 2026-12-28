@@ -17,6 +17,9 @@ export function resetPeopleQrPanels() {
   if (el['people-offer-idle']) el['people-offer-idle'].hidden = Boolean(state.pendingDirectInvite);
   if (el['people-offer-loading']) el['people-offer-loading'].hidden = true;
   if (el['people-offer-ready']) el['people-offer-ready'].hidden = !state.pendingDirectInvite;
+  if (el['people-offer-token']) {
+    el['people-offer-token'].value = (state.pendingDirectInvite && state.pendingDirectInvite.offerCode) || '';
+  }
   if (el['devices-answer-wrap'] && !state.pendingDirectJoin) el['devices-answer-wrap'].hidden = true;
   syncShortCodeUi();
 }
@@ -68,7 +71,8 @@ export async function generateInlineOfferQr() {
       el['people-offer-ice-warning'].hidden = !(stats.ipv4Count === 0 && stats.mdnsCount > 0);
     }
     renderQrToCanvas(el['people-offer-qr-canvas'], code);
-    if (el['people-offer-meta']) el['people-offer-meta'].textContent = 'Have the other person scan this QR';
+    if (el['people-offer-token']) el['people-offer-token'].value = code;
+    if (el['people-offer-meta']) el['people-offer-meta'].textContent = 'Have the other device scan this QR or copy the token';
     if (el['people-offer-loading']) el['people-offer-loading'].hidden = true;
     if (el['people-offer-ready']) el['people-offer-ready'].hidden = false;
   } catch (_err) {
@@ -214,8 +218,9 @@ export async function applyPairingCode(rawInput) {
     const ansCode = encodeSignalPayload(pc.localDescription);
     el['devices-answer-wrap'].hidden = false;
     el['devices-answer-code'].value = ansCode;
+    if (el['devices-offer-paste']) el['devices-offer-paste'].value = '';
     renderQrToCanvas(el['devices-answer-qr-canvas'], ansCode);
-    showToast('Answer QR ready — have the other person scan it');
+    showToast('Answer ready — have the other device scan or paste it');
     return;
   }
 
@@ -242,6 +247,7 @@ export async function applyDirectAnswerCode(rawCode) {
     };
     wireMeshDataChannel(slot, dc);
     state.pendingDirectInvite = null;
+    if (el['people-answer-paste']) el['people-answer-paste'].value = '';
     resetPeopleQrPanels();
     closeDirectQrModal();
     showToast('Connecting peer via WebRTC...');

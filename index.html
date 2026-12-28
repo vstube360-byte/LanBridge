@@ -336,16 +336,16 @@
               </div>
             </div>
 
-            <!-- Quick 4-Character Pairing Code (single one-way code via signaling server or same-device tabs) -->
+            <!-- First-Time 4-Digit Code Pairing (collision-free PIN via server or same-device tabs) -->
             <div class="glass-card shortcode-card">
               <div>
-                <h2 class="card-title">Quick 4-Character Code</h2>
-                <p class="card-desc">Exchange one 4-character code instead of scanning two QR codes. Uses the LanBridge server (or same-device tabs) to connect directly over Wi-Fi — fully offline? Use QR below.</p>
+                <h2 class="card-title">First-Time 4-Digit Code</h2>
+                <p class="card-desc">Fastest way to connect two devices the first time: generate a 4-digit PIN on one device and type it on the other. Uses the LanBridge server to handshake, then switches to direct Wi-Fi P2P (QR below works 100% offline).</p>
               </div>
               <div class="shortcode-grid">
                 <div class="shortcode-pane">
                   <div id="code-idle-wrap" class="shortcode-row">
-                    <button type="button" id="btn-code-generate" class="btn-primary btn-sm">Generate 4-Char Code</button>
+                    <button type="button" id="btn-code-generate" class="btn-primary btn-sm">Generate 4-Digit Code</button>
                   </div>
                   <div id="code-active-wrap" class="shortcode-active" hidden>
                     <div class="shortcode-code-row">
@@ -356,24 +356,24 @@
                         <button type="button" id="btn-code-cancel" class="btn-danger btn-xs">Cancel</button>
                       </div>
                     </div>
-                    <p id="code-status-line" class="meta-line">Waiting for device...</p>
-                    <p id="code-timer-line" class="meta-line tabular-nums">Expires in 5:00</p>
+                    <p id="code-status-line" class="meta-line">Type this 4-digit code on the other device</p>
+                    <p id="code-timer-line" class="meta-line tabular-nums">Expires in 10:00</p>
                   </div>
                 </div>
 
                 <form id="code-join-form" class="shortcode-pane shortcode-join" autocomplete="off">
-                  <label class="meta-line" for="code-join-input">Have a code?</label>
+                  <label class="meta-line" for="code-join-input">Enter 4-digit code</label>
                   <div class="shortcode-row">
                     <input
                       id="code-join-input"
                       class="input-field shortcode-input tabular-nums"
                       type="text"
-                      inputmode="text"
+                      inputmode="numeric"
+                      pattern="[0-9]*"
                       maxlength="4"
-                      placeholder="7K4M"
-                      aria-label="4-character pairing code"
-                      autocapitalize="characters"
-                      spellcheck="false"
+                      placeholder="4829"
+                      aria-label="4-digit pairing code"
+                      autocomplete="one-time-code"
                     />
                     <button type="submit" id="btn-code-join" class="btn-primary btn-sm">Connect</button>
                   </div>
@@ -421,6 +421,20 @@
                     </button>
                     <input type="file" id="people-answer-file-input" accept="image/*" hidden />
                   </div>
+                  <div class="token-cp-wrap">
+                    <label class="meta-line" for="people-offer-token">Offer token</label>
+                    <div class="token-cp-row">
+                      <textarea id="people-offer-token" class="code-box token-cp-box" rows="2" readonly aria-label="WebRTC Offer token"></textarea>
+                      <button type="button" id="btn-people-copy-offer" class="btn-secondary btn-xs">Copy Token</button>
+                    </div>
+                  </div>
+                  <div class="token-cp-wrap">
+                    <label class="meta-line" for="people-answer-paste">Or paste Answer token</label>
+                    <div class="token-cp-row">
+                      <textarea id="people-answer-paste" class="code-box token-cp-box" rows="2" placeholder="Paste LB1:... answer token" aria-label="Paste WebRTC Answer token"></textarea>
+                      <button type="button" id="btn-people-apply-answer" class="btn-primary btn-xs">Connect</button>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -452,13 +466,27 @@
                   <input type="file" id="devices-qr-file-input" accept="image/*" hidden />
                 </div>
 
-                <!-- Answer QR shown after scanning an Offer QR -->
+                <div class="token-cp-wrap">
+                  <label class="meta-line" for="devices-offer-paste">Or paste Offer token</label>
+                  <div class="token-cp-row">
+                    <textarea id="devices-offer-paste" class="code-box token-cp-box" rows="2" placeholder="Paste LB1:... offer token" aria-label="Paste WebRTC Offer token"></textarea>
+                    <button type="button" id="btn-devices-apply-offer" class="btn-primary btn-xs">Apply</button>
+                  </div>
+                </div>
+
+                <!-- Answer QR & token shown after scanning or pasting an Offer -->
                 <div id="devices-answer-wrap" class="qr-showcase" hidden>
-                  <p class="meta-line">Have the other device scan this Answer QR:</p>
+                  <p class="meta-line">Have the other device scan or paste this Answer:</p>
                   <div class="qr-frame">
                     <canvas id="devices-answer-qr-canvas" aria-label="WebRTC Answer QR Code"></canvas>
                   </div>
-                  <textarea id="devices-answer-code" class="code-box" rows="2" readonly hidden></textarea>
+                  <div class="token-cp-wrap">
+                    <label class="meta-line" for="devices-answer-code">Answer token</label>
+                    <div class="token-cp-row">
+                      <textarea id="devices-answer-code" class="code-box token-cp-box" rows="2" readonly aria-label="WebRTC Answer token"></textarea>
+                      <button type="button" id="btn-devices-copy-answer" class="btn-secondary btn-xs">Copy Token</button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>

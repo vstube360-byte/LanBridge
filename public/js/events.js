@@ -219,6 +219,10 @@ export function bindEvents() {
   el['code-join-input'].addEventListener('input', (e) => {
     const norm = normalizePairCode(e.target.value);
     if (e.target.value !== norm) e.target.value = norm;
+    if (el['code-join-status']) delete el['code-join-status'].dataset.persistMsg;
+    if (norm.length === 4 && (!state.pairingCodeSession || state.pairingCodeSession.code !== norm)) {
+      joinWithShortCode(norm);
+    }
   });
   el['code-join-form'].addEventListener('submit', (e) => {
     e.preventDefault();
@@ -261,6 +265,32 @@ export function bindEvents() {
     if (!f) return;
     try { const code = await decodeQrFromImageFile(f); await applyPairingCode(code); } catch (err) { showToast(err.message); }
   });
+  if (el['btn-people-copy-offer']) {
+    el['btn-people-copy-offer'].addEventListener('click', () => {
+      const token = el['people-offer-token'] ? el['people-offer-token'].value.trim() : '';
+      if (token) copyText(token, 'Offer token copied');
+    });
+  }
+  if (el['btn-people-apply-answer']) {
+    el['btn-people-apply-answer'].addEventListener('click', async () => {
+      const raw = el['people-answer-paste'] ? el['people-answer-paste'].value.trim() : '';
+      if (!raw) { showToast('Paste an Answer token first'); return; }
+      await applyDirectAnswerCode(raw);
+    });
+  }
+  if (el['btn-devices-apply-offer']) {
+    el['btn-devices-apply-offer'].addEventListener('click', async () => {
+      const raw = el['devices-offer-paste'] ? el['devices-offer-paste'].value.trim() : '';
+      if (!raw) { showToast('Paste an Offer token first'); return; }
+      await applyPairingCode(raw);
+    });
+  }
+  if (el['btn-devices-copy-answer']) {
+    el['btn-devices-copy-answer'].addEventListener('click', () => {
+      const token = el['devices-answer-code'] ? el['devices-answer-code'].value.trim() : '';
+      if (token) copyText(token, 'Answer token copied');
+    });
+  }
 
   // Direct QR Modal
   el['btn-close-direct-qr'].addEventListener('click', closeDirectQrModal);

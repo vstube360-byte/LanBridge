@@ -809,3 +809,30 @@
   border-radius: 999px;
 }
 
+/* WebRTC Token Copy / Paste controls */
+.token-cp-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  text-align: left;
+}
+.token-cp-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.token-cp-box {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  font-size: 11px;
+  line-height: 1.35;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.token-cp-row > button {
+  flex-shrink: 0;
+  align-self: center;
+}
+
+

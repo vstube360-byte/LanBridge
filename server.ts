@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -34,6 +35,39 @@ const PEER_TTL_MS = 60_000;
 const PENDING_MSG_TTL_MS = 45_000;
 const MAX_ROOMS = 500;
 const MAX_QUEUE_PER_PEER = 120;
+
+interface PairPinEntry {
+  pin: string;
+  roomId: string;
+  hostPeerId: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+const activePins = new Map<string, PairPinEntry>();
+const PIN_TTL_MS = 10 * 60 * 1000;
+
+function pruneExpiredPins(now: number): void {
+  for (const [pin, entry] of activePins.entries()) {
+    if (now >= entry.expiresAt) {
+      activePins.delete(pin);
+    }
+  }
+}
+
+function allocateUniqueFourDigitPin(now: number): string {
+  pruneExpiredPins(now);
+  for (let i = 0; i < 64; i++) {
+    const candidate = String(crypto.randomInt(0, 10000)).padStart(4, '0');
+    if (!activePins.has(candidate)) return candidate;
+  }
+  // Fallback sweep if densely populated
+  for (let n = 0; n < 10000; n++) {
+    const candidate = String(n).padStart(4, '0');
+    if (!activePins.has(candidate)) return candidate;
+  }
+  return String(crypto.randomInt(0, 10000)).padStart(4, '0');
+}
 
 function getOrCreateRoom(roomId: string): RoomState & { pending: Map<string, SignalMessage[]> } {
   let room = rooms.get(roomId);
@@ -84,7 +118,132 @@ async function startServer() {
   app.use(express.json({ limit: '512kb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, rooms: rooms.size });
+    res.json({ ok: true, rooms: rooms.size, pins: activePins.size });
+  });
+
+  // First-time 4-digit numeric pairing PIN registry (collision-free, 10-minute TTL)
+  app.post('/api/pair-pin/create', (req, res) => {
+    const body = req.body || {};
+    const peerId = typeof body.peerId === 'string' ? body.peerId.trim().slice(0, 64) : '';
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 32) : 'Device';
+    const toneIndex = Number.isFinite(body.toneIndex) ? Number(body.toneIndex) : 0;
+    const requestedPin = typeof body.pin === 'string' ? body.pin.replace(/\D/g, '').slice(0, 4) : '';
+
+    if (!peerId) {
+      res.status(400).json({ error: 'peerId is required' });
+      return;
+    }
+
+    const now = Date.now();
+    pruneExpiredPins(now);
+
+    // Release any previous PIN held by this same host peer
+    for (const [oldPin, entry] of activePins.entries()) {
+      if (entry.hostPeerId === peerId && oldPin !== requestedPin) {
+        activePins.delete(oldPin);
+      }
+    }
+
+    let pin: string;
+    if (requestedPin.length === 4 && (!activePins.has(requestedPin) || activePins.get(requestedPin)?.hostPeerId === peerId)) {
+      pin = requestedPin;
+    } else {
+      pin = allocateUniqueFourDigitPin(now);
+    }
+
+    const roomId = `pin-${pin}`;
+    const expiresAt = now + PIN_TTL_MS;
+    activePins.set(pin, { pin, roomId, hostPeerId: peerId, createdAt: now, expiresAt });
+
+    const room = getOrCreateRoom(roomId);
+    pruneStalePeers(room, now);
+    rooms.set(roomId, room);
+    const pendingForPeer = room.pending.get(peerId) || [];
+    if (pendingForPeer.length > 0) room.pending.delete(peerId);
+
+    room.peers.set(peerId, {
+      peerId,
+      name: name || 'Device',
+      toneIndex,
+      lastSeen: now,
+      queue: pendingForPeer.slice(-MAX_QUEUE_PER_PEER),
+    });
+
+    res.json({
+      ok: true,
+      pin,
+      roomId,
+      expiresAt,
+      peers: listRoomPeers(room),
+    });
+  });
+
+  app.post('/api/pair-pin/join', (req, res) => {
+    const body = req.body || {};
+    const pin = typeof body.pin === 'string' ? body.pin.replace(/\D/g, '').slice(0, 4) : '';
+    const peerId = typeof body.peerId === 'string' ? body.peerId.trim().slice(0, 64) : '';
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 32) : 'Device';
+    const toneIndex = Number.isFinite(body.toneIndex) ? Number(body.toneIndex) : 0;
+
+    if (pin.length !== 4 || !peerId) {
+      res.status(400).json({ error: 'Valid 4-digit pin and peerId are required' });
+      return;
+    }
+
+    const now = Date.now();
+    pruneExpiredPins(now);
+    const entry = activePins.get(pin);
+    if (!entry) {
+      res.status(404).json({ error: `Code ${pin} not found or expired` });
+      return;
+    }
+
+    const room = getOrCreateRoom(entry.roomId);
+    pruneStalePeers(room, now);
+    rooms.set(entry.roomId, room);
+
+    const pendingForPeer = room.pending.get(peerId) || [];
+    if (pendingForPeer.length > 0) room.pending.delete(peerId);
+
+    room.peers.set(peerId, {
+      peerId,
+      name: name || 'Device',
+      toneIndex,
+      lastSeen: now,
+      queue: pendingForPeer.slice(-MAX_QUEUE_PER_PEER),
+    });
+
+    res.json({
+      ok: true,
+      pin,
+      roomId: entry.roomId,
+      hostPeerId: entry.hostPeerId,
+      expiresAt: entry.expiresAt,
+      peers: listRoomPeers(room),
+    });
+  });
+
+  app.post('/api/pair-pin/leave', (req, res) => {
+    const body = req.body || {};
+    const pin = typeof body.pin === 'string' ? body.pin.replace(/\D/g, '').slice(0, 4) : '';
+    const peerId = typeof body.peerId === 'string' ? body.peerId.trim().slice(0, 64) : '';
+
+    if (pin.length === 4) {
+      const entry = activePins.get(pin);
+      if (entry && (!peerId || entry.hostPeerId === peerId)) {
+        activePins.delete(pin);
+      }
+      const roomId = `pin-${pin}`;
+      const room = rooms.get(roomId);
+      if (room && peerId) {
+        room.peers.delete(peerId);
+        room.pending.delete(peerId);
+        if (room.peers.size === 0 && room.pending.size === 0) {
+          rooms.delete(roomId);
+        }
+      }
+    }
+    res.json({ ok: true });
   });
 
   // Equal-peer room rendezvous & WebRTC signaling

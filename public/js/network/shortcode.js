@@ -6,31 +6,25 @@ import { closePeerSlot, createMeshPeerSlot, handleIncomingMeshSignal, wireMeshDa
 import { enterRoom } from './room.js';
 import { isPeerSlotAlive, startSignalingForRoom } from './signaling.js';
 
-const PAIR_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const PAIR_CODE_TTL_MS = 5 * 60 * 1000;
-const PAIR_CODE_POLL_MS = 1200;
+const PAIR_PIN_TTL_MS = 10 * 60 * 1000;
+const PAIR_PIN_POLL_MS = 800;
 
 export function normalizePairCode(raw) {
-  return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
+  return String(raw || '').replace(/\D/g, '').slice(0, 4);
 }
 
 export function generateShortPairCode() {
-  const bytes = new Uint8Array(4);
+  const bytes = new Uint32Array(1);
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
     crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return String(bytes[0] % 10000).padStart(4, '0');
   }
-  let out = '';
-  for (let i = 0; i < 4; i++) {
-    out += PAIR_CODE_ALPHABET[bytes[i] % PAIR_CODE_ALPHABET.length];
-  }
-  return out;
+  return String(Math.floor(Math.random() * 10000)).padStart(4, '0');
 }
 
 export function codeMailboxId(code) {
   const norm = normalizePairCode(code);
-  return norm.length === 4 ? `code-${norm}` : '';
+  return norm.length === 4 ? `pin-${norm}` : '';
 }
 
 function ensureBroadcastChannel() {
@@ -69,12 +63,12 @@ export function sendCodeSignal(toId, payload, explicitCode = '', attempt = 0) {
   })
     .then((res) => {
       if (!res.ok && attempt < 2) {
-        setTimeout(() => sendCodeSignal(toId, payload, code, attempt + 1), 700);
+        setTimeout(() => sendCodeSignal(toId, payload, code, attempt + 1), 600);
       }
     })
     .catch(() => {
       if (attempt < 2) {
-        setTimeout(() => sendCodeSignal(toId, payload, code, attempt + 1), 700);
+        setTimeout(() => sendCodeSignal(toId, payload, code, attempt + 1), 600);
       }
     });
   return true;
@@ -96,12 +90,12 @@ function broadcastCodeSignal(code, payload) {
 }
 
 function leaveCodeMailbox(code) {
-  const roomId = codeMailboxId(code);
-  if (!roomId) return;
-  fetch('/api/signal/leave', {
+  const pin = normalizePairCode(code);
+  if (pin.length !== 4) return;
+  fetch('/api/pair-pin/leave', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ roomId, peerId: state.selfId }),
+    body: JSON.stringify({ pin, peerId: state.selfId }),
   }).catch(() => {});
 }
 
@@ -124,8 +118,8 @@ export function syncShortCodeUi() {
     }
     if (el['code-status-line']) {
       el['code-status-line'].textContent = s.statusText || (s.serverOk === false
-        ? 'Server offline — works on same device or use QR'
-        : 'Waiting for device...');
+        ? 'Server offline — works on same device or use QR below'
+        : 'Type this 4-digit code on the other device');
     }
   }
   if (el['code-join-status']) {
@@ -188,7 +182,7 @@ export async function handleCodeSignalMessage(code, msg) {
   }
 
   if (payload.type === 'offer') {
-    s.statusText = `Completing handshake with ${fromName}...`;
+    s.statusText = `Completing direct connection with ${fromName}...`;
     syncShortCodeUi();
   }
   await handleIncomingMeshSignal(fromId, fromName, toneIndex, payload, '');
@@ -224,12 +218,21 @@ async function pollCodeMailboxOnce() {
     const res = await fetch(url, { cache: 'no-store' });
     if (!res.ok) return;
     const data = await res.json();
+    const wasOffline = s.serverOk === false;
     s.serverOk = true;
+    // Re-register host PIN automatically if server restarted while waiting
+    if (s.role === 'host' && wasOffline) {
+      fetch('/api/pair-pin/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: s.code, peerId: state.selfId, name: state.selfName, toneIndex: state.selfToneIndex }),
+      }).catch(() => {});
+    }
     if (data && Array.isArray(data.peers)) {
       data.peers.forEach((p) => {
         if (!p || !p.peerId || p.peerId === state.selfId) return;
         state.activeCodePeers.set(p.peerId, s.code);
-        if (!s.statusText || s.statusText.startsWith('Waiting') || s.statusText.startsWith('Looking')) {
+        if (!s.statusText || s.statusText.startsWith('Type ') || s.statusText.startsWith('Waiting') || s.statusText.startsWith('Looking')) {
           s.statusText = `Found ${p.name || 'Device'} — connecting...`;
           syncShortCodeUi();
         }
@@ -261,7 +264,7 @@ function startCodeTimers() {
     s.pollTimer = setTimeout(async () => {
       await pollCodeMailboxOnce();
       schedulePoll();
-    }, PAIR_CODE_POLL_MS);
+    }, PAIR_PIN_POLL_MS);
   };
   s.tickTimer = setInterval(() => {
     if (!state.pairingCodeSession || state.pairingCodeSession !== s) return;
@@ -296,6 +299,7 @@ export function onCodePeerConnected(peerId) {
   const code = state.activeCodePeers.get(peerId);
   if (!code) return;
   state.activeCodePeers.delete(peerId);
+  if (el['code-join-input']) el['code-join-input'].value = '';
   if (state.pairingCodeSession && state.pairingCodeSession.code === code) {
     stopShortCodeSession({ leaveMailbox: true, notify: false });
   }
@@ -307,26 +311,25 @@ export async function startHostShortCode() {
   stopShortCodeSession({ leaveMailbox: true, notify: false });
   if (el['code-join-status']) delete el['code-join-status'].dataset.persistMsg;
 
-  const code = generateShortPairCode();
+  const fallbackPin = generateShortPairCode();
   const s = {
-    code,
+    code: fallbackPin,
     role: 'host',
-    expiresAt: Date.now() + PAIR_CODE_TTL_MS,
+    expiresAt: Date.now() + PAIR_PIN_TTL_MS,
     pollTimer: null,
     tickTimer: null,
     busy: false,
     serverOk: null,
-    statusText: 'Waiting for device...',
+    statusText: 'Type this 4-digit code on the other device',
   };
   state.pairingCodeSession = s;
   syncShortCodeUi();
 
   try {
-    const res = await fetch('/api/signal/join', {
+    const res = await fetch('/api/pair-pin/create', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        roomId: codeMailboxId(code),
         peerId: state.selfId,
         name: state.selfName,
         toneIndex: state.selfToneIndex,
@@ -335,21 +338,27 @@ export async function startHostShortCode() {
     if (!res.ok) throw new Error('Server unreachable');
     const data = await res.json();
     if (state.pairingCodeSession !== s) return;
+    if (data && typeof data.pin === 'string' && data.pin.length === 4) {
+      s.code = data.pin;
+    }
+    if (data && Number.isFinite(data.expiresAt)) {
+      s.expiresAt = data.expiresAt;
+    }
     s.serverOk = true;
-    s.statusText = 'Waiting for device...';
+    s.statusText = 'Type this 4-digit code on the other device';
     if (data && Array.isArray(data.peers)) {
       data.peers.forEach((p) => {
         if (!p || !p.peerId || p.peerId === state.selfId) return;
-        state.activeCodePeers.set(p.peerId, code);
+        state.activeCodePeers.set(p.peerId, s.code);
         if (state.selfId.localeCompare(p.peerId) < 0) {
-          maybeStartCodeOffer(p.peerId, p.name || 'Device', p.toneIndex || 0, code);
+          maybeStartCodeOffer(p.peerId, p.name || 'Device', p.toneIndex || 0, s.code);
         }
       });
     }
   } catch (_err) {
     if (state.pairingCodeSession !== s) return;
     s.serverOk = false;
-    s.statusText = 'Server offline — works on same device or use QR';
+    s.statusText = 'Server offline — works on same device or use QR below';
   }
   syncShortCodeUi();
   startCodeTimers();
@@ -358,7 +367,7 @@ export async function startHostShortCode() {
 export async function joinWithShortCode(rawCode) {
   const code = normalizePairCode(rawCode);
   if (code.length !== 4) {
-    showToast('Enter a 4-character code');
+    showToast('Enter a 4-digit code');
     if (el['code-join-input']) el['code-join-input'].focus();
     return;
   }
@@ -375,23 +384,34 @@ export async function joinWithShortCode(rawCode) {
     tickTimer: null,
     busy: false,
     serverOk: null,
-    statusText: `Looking for ${code}...`,
+    statusText: `Connecting with ${code}...`,
   };
   state.pairingCodeSession = s;
   syncShortCodeUi();
   broadcastCodeSignal(code, { type: 'code-join' });
 
   try {
-    const res = await fetch('/api/signal/join', {
+    const res = await fetch('/api/pair-pin/join', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        roomId: codeMailboxId(code),
+        pin: code,
         peerId: state.selfId,
         name: state.selfName,
         toneIndex: state.selfToneIndex,
       }),
     });
+    if (res.status === 404) {
+      if (state.pairingCodeSession !== s) return;
+      stopShortCodeSession({ leaveMailbox: false, notify: false });
+      if (el['code-join-status']) {
+        el['code-join-status'].dataset.persistMsg = '1';
+        el['code-join-status'].textContent = `Code ${code} not found or expired`;
+        el['code-join-status'].hidden = false;
+      }
+      showToast(`Code ${code} not found or expired`);
+      return;
+    }
     if (!res.ok) throw new Error('Server unreachable');
     const data = await res.json();
     if (state.pairingCodeSession !== s) return;
@@ -410,12 +430,12 @@ export async function joinWithShortCode(rawCode) {
         }
       });
     } else {
-      s.statusText = `Waiting for host on ${code}...`;
+      s.statusText = `Waiting for device on ${code}...`;
     }
   } catch (_err) {
     if (state.pairingCodeSession !== s) return;
     s.serverOk = false;
-    s.statusText = 'Server offline — works on same device or use QR';
+    s.statusText = 'Server offline — works on same device or use QR below';
   }
   syncShortCodeUi();
   startCodeTimers();
