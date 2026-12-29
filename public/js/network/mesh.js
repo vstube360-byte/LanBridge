@@ -5,7 +5,7 @@ import { addMessage, applyReactionLocal, insertMessageObject, renderMessages, re
 import { renderDevicesView, resetPeopleQrPanels } from '../features/devices.js';
 import { releaseWakeLock, requestWakeLock, startKeepAliveAudio, startKeepAliveHeartbeat, stopKeepAliveAudio } from '../features/keepalive.js';
 import { handleIncomingFileChunk, handleIncomingFileEnd, handleIncomingFileStart, renderTransfersPeersStrip } from '../features/transfers.js';
-import { handleWatchRemoteTrack, handleWatchSyncPacket, onWatchPeerClosed, onWatchPeerConnected } from '../features/watch.js';
+import { flushPendingWatchRenegotiation, handleWatchRemoteTrack, handleWatchSyncPacket, onWatchPeerClosed, onWatchPeerConnected } from '../features/watch.js';
 import { configureDataChannelBuffers, safeSendJson } from './qr.js';
 import { attachPeerConnectionMonitors, clearPeerDisconnectTimer, clearPeerReconnect, ensureKnownPeer, generatePairKey, getOnlinePeerCount, handlePairSignalMessage, isPeerSlotAlive, reconcileDiscoveredPeers, refreshConnectionStatus, refreshPeerUi, scheduleAutoReconnect, sendSignalToPeer, updateHeroHealthIndicator, updatePeerHealthDom } from './signaling.js';
 import { onCodePeerConnected } from './shortcode.js';
@@ -84,6 +84,8 @@ export function createMeshPeerSlot(peerId, name, toneIndex, pairKey = '') {
     dc: null,
     connected: false,
     makingOffer: false,
+    pendingRenegotiate: false,
+    renegRetryTimer: null,
     nextOutSeq: 1,
     incomingFiles: new Map(),
     pendingCandidates: [],
@@ -151,12 +153,26 @@ export async function handleIncomingMeshSignal(fromId, fromName, toneIndex, payl
   try {
     if (payload.type === 'offer' && payload.sdp) {
       if (!isInBandReneg && isPeerSlotAlive(slot)) return;
+      const isPolite = state.selfId.localeCompare(fromId) > 0;
+      const offerCollision = slot.makingOffer || slot.pc.signalingState !== 'stable';
+      if (offerCollision) {
+        if (isInBandReneg && isPolite) {
+          try {
+            await slot.pc.setLocalDescription({ type: 'rollback' });
+          } catch (rbErr) {
+            console.warn('[LanBridge] Offer rollback failed:', rbErr);
+          }
+        } else if (isInBandReneg && !isPolite) {
+          slot.pendingRenegotiate = true;
+          return;
+        }
+      }
       await slot.pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
       await flushPendingCandidates(slot);
       const answer = await slot.pc.createAnswer();
       await slot.pc.setLocalDescription(answer);
       const ansPkt = { type: 'answer', sdp: slot.pc.localDescription };
-      if (isInBandReneg && slot.dc && slot.dc.readyState === 'open') {
+      if (isIceRestart && slot.dc && slot.dc.readyState === 'open') {
         safeSendJson(slot.dc, {
           kind: 'mesh-signal',
           roomId: state.roomId,
@@ -181,7 +197,13 @@ export async function handleIncomingMeshSignal(fromId, fromName, toneIndex, payl
         slot.pendingCandidates.push(payload.candidate);
       }
     }
-  } catch (_err) {}
+  } catch (err) {
+    console.warn('[LanBridge] Mesh signal error:', payload && payload.type, err);
+  } finally {
+    if (slot && slot.pc && slot.pc.signalingState === 'stable' && slot.pendingRenegotiate) {
+      flushPendingWatchRenegotiation(slot);
+    }
+  }
 }
 
 export function buildActivePeerList() {
@@ -349,7 +371,7 @@ export function wireMeshDataChannel(slot, dc) {
           const kp = state.knownPeers.get(packet.fromId);
           if (kp) handlePairSignalMessage(kp, packet);
         } else {
-          handleIncomingMeshSignal(packet.fromId, packet.fromName || 'Peer', packet.toneIndex || 0, packet.payload);
+          handleIncomingMeshSignal(packet.fromId, packet.fromName || 'Peer', packet.toneIndex || 0, packet.payload, slot.pairKey || '');
         }
       } else if (packet.toId) {
         const targetSlot = state.peers.get(packet.toId);

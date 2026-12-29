@@ -156,8 +156,35 @@ function clearLocalMediaUrl() {
   }
 }
 
+function stopCanvasCapture() {
+  const w = state.watch;
+  if (w.canvasCaptureTimer) {
+    clearInterval(w.canvasCaptureTimer);
+    w.canvasCaptureTimer = null;
+  }
+  if (w.captureFallbackActive && w.liveStream) {
+    w.liveStream.getTracks().forEach((t) => { try { t.stop(); } catch (_err) {} });
+  }
+  w.captureFallbackActive = false;
+  if (w.canvasCaptureEl) {
+    w.canvasCaptureEl = null;
+  }
+}
+
+function detachLiveStreamTrackListener() {
+  const w = state.watch;
+  if (w.liveStream && w.liveStreamTrackListener) {
+    try { w.liveStream.removeEventListener('addtrack', w.liveStreamTrackListener); } catch (_err) {}
+  }
+  w.liveStreamTrackListener = null;
+}
+
 function clearStreamTracksOnPeer(slot) {
   if (!slot || !slot.pc) return;
+  if (slot.renegRetryTimer) {
+    clearTimeout(slot.renegRetryTimer);
+    slot.renegRetryTimer = null;
+  }
   if (Array.isArray(slot.watchSenders) && slot.watchSenders.length > 0) {
     slot.watchSenders.forEach((sender) => {
       try { slot.pc.removeTrack(sender); } catch (_err) {}
@@ -167,62 +194,223 @@ function clearStreamTracksOnPeer(slot) {
   }
 }
 
+export function flushPendingWatchRenegotiation(slot) {
+  if (!slot || !slot.pc || !isPeerSlotAlive(slot)) return;
+  if (slot.renegRetryTimer) {
+    clearTimeout(slot.renegRetryTimer);
+    slot.renegRetryTimer = null;
+  }
+  if (slot.makingOffer || slot.pc.signalingState !== 'stable') {
+    slot.pendingRenegotiate = true;
+    slot.renegRetryTimer = setTimeout(() => {
+      slot.renegRetryTimer = null;
+      if (slot.pendingRenegotiate) flushPendingWatchRenegotiation(slot);
+    }, 250);
+    return;
+  }
+  slot.pendingRenegotiate = false;
+  renegotiateMediaWithPeer(slot);
+}
+
+function scheduleRenegRetry(slot, delayMs = 250) {
+  if (!slot) return;
+  slot.pendingRenegotiate = true;
+  if (slot.renegRetryTimer) return;
+  slot.renegRetryTimer = setTimeout(() => {
+    slot.renegRetryTimer = null;
+    if (slot.pendingRenegotiate) flushPendingWatchRenegotiation(slot);
+  }, delayMs);
+}
+
 function renegotiateMediaWithPeer(slot) {
-  if (!slot || !slot.pc || !isPeerSlotAlive(slot) || slot.makingOffer) return;
+  if (!slot || !slot.pc || !isPeerSlotAlive(slot)) return;
+  if (slot.makingOffer || slot.pc.signalingState !== 'stable') {
+    scheduleRenegRetry(slot, 250);
+    return;
+  }
   slot.makingOffer = true;
+  slot.pendingRenegotiate = false;
   slot.pc
     .createOffer()
     .then((offer) => slot.pc.setLocalDescription(offer))
     .then(() => {
       const pkt = { type: 'offer', mediaRenegotiate: true, sdp: slot.pc.localDescription };
-      if (slot.dc && slot.dc.readyState === 'open') {
-        safeSendJson(slot.dc, {
-          kind: 'mesh-signal',
-          roomId: state.roomId,
-          fromId: state.selfId,
-          fromName: state.selfName,
-          toneIndex: state.selfToneIndex,
-          toId: slot.id,
-          payload: pkt,
-        });
-      }
       sendSignalToPeer(slot.id, pkt);
     })
-    .catch(() => {})
-    .finally(() => { slot.makingOffer = false; });
+    .catch((err) => {
+      console.warn('[LanBridge] Media renegotiation failed:', err);
+      if (isPeerSlotAlive(slot)) scheduleRenegRetry(slot, 400);
+    })
+    .finally(() => {
+      slot.makingOffer = false;
+      if (slot.pendingRenegotiate && slot.pc && slot.pc.signalingState === 'stable') {
+        flushPendingWatchRenegotiation(slot);
+      }
+    });
 }
 
-function attachLiveStreamToPeer(slot) {
+function attachLiveStreamToPeer(slot, { forceReneg = false } = {}) {
   const stream = state.watch.liveStream;
   if (!stream || !slot || !slot.pc || !isPeerSlotAlive(slot)) return;
-  const tracks = stream.getTracks().filter((t) => t.readyState === 'live');
-  if (tracks.length === 0) return;
 
   if (!Array.isArray(slot.watchSenders)) slot.watchSenders = [];
+  let changed = false;
+
+  // Prune senders whose track ended so switching videos always attaches fresh tracks
+  const aliveSenders = [];
+  slot.watchSenders.forEach((sender) => {
+    if (!sender.track || sender.track.readyState === 'ended') {
+      try { slot.pc.removeTrack(sender); } catch (_err) {}
+      changed = true;
+    } else {
+      aliveSenders.push(sender);
+    }
+  });
+  slot.watchSenders = aliveSenders;
+
+  const tracks = stream.getTracks().filter((t) => t.readyState === 'live');
   const existingTrackIds = new Set(slot.watchSenders.map((s) => s.track && s.track.id).filter(Boolean));
-  let added = false;
   tracks.forEach((track) => {
     if (existingTrackIds.has(track.id)) return;
     try {
       const sender = slot.pc.addTrack(track, stream);
       slot.watchSenders.push(sender);
-      added = true;
-    } catch (_err) {}
+      changed = true;
+    } catch (err) {
+      console.warn('[LanBridge] addTrack failed:', err);
+    }
   });
-  if (added) {
+
+  if (changed || (forceReneg && slot.watchSenders.length > 0)) {
     renegotiateMediaWithPeer(slot);
   }
 }
 
+function bindLiveStreamTrackListener(stream) {
+  if (!stream) return;
+  detachLiveStreamTrackListener();
+  const onAddTrack = () => {
+    if (state.watch.liveStream !== stream) return;
+    state.peers.forEach((slot) => attachLiveStreamToPeer(slot));
+  };
+  stream.addEventListener('addtrack', onAddTrack);
+  state.watch.liveStreamTrackListener = onAddTrack;
+}
+
 function captureStreamFromVideo(videoEl) {
   if (!videoEl) return null;
-  if (typeof videoEl.captureStream === 'function') {
-    return videoEl.captureStream();
-  }
-  if (typeof videoEl.mozCaptureStream === 'function') {
-    return videoEl.mozCaptureStream();
+  try {
+    if (typeof videoEl.captureStream === 'function') {
+      return videoEl.captureStream();
+    }
+    if (typeof videoEl.mozCaptureStream === 'function') {
+      return videoEl.mozCaptureStream();
+    }
+  } catch (err) {
+    console.warn('[LanBridge] video captureStream failed:', err);
   }
   return null;
+}
+
+function startCanvasCaptureFallback(videoEl) {
+  if (!videoEl || state.watch.mode !== 'live-file') return false;
+  const probe = document.createElement('canvas');
+  if (typeof probe.captureStream !== 'function') return false;
+
+  stopCanvasCapture();
+  const drawFrame = () => {
+    if (state.watch.mode !== 'live-file') {
+      stopCanvasCapture();
+      return;
+    }
+    const vw = videoEl.videoWidth || 0;
+    const vh = videoEl.videoHeight || 0;
+    if (vw > 0 && vh > 0 && videoEl.readyState >= 2) {
+      const scale = vw > 1280 ? 1280 / vw : 1;
+      const cw = Math.max(2, Math.round(vw * scale));
+      const ch = Math.max(2, Math.round(vh * scale));
+      if (probe.width !== cw || probe.height !== ch) {
+        probe.width = cw;
+        probe.height = ch;
+      }
+      const ctx = probe.getContext('2d');
+      if (ctx) {
+        try { ctx.drawImage(videoEl, 0, 0, cw, ch); } catch (_err) {}
+      }
+    }
+  };
+
+  drawFrame();
+  let stream;
+  try {
+    stream = probe.captureStream(24);
+  } catch (err) {
+    console.warn('[LanBridge] canvas captureStream failed:', err);
+    return false;
+  }
+  if (!stream || stream.getVideoTracks().length === 0) return false;
+
+  detachLiveStreamTrackListener();
+  state.watch.canvasCaptureEl = probe;
+  state.watch.captureFallbackActive = true;
+  state.watch.liveStream = stream;
+  state.watch.canvasCaptureTimer = setInterval(drawFrame, 42);
+  bindLiveStreamTrackListener(stream);
+  state.peers.forEach((slot) => attachLiveStreamToPeer(slot));
+  showToast('Streaming video frames via compatibility mode (use Sync Local File for full audio)');
+  return true;
+}
+
+function waitForVideoReady(videoEl, timeoutMs = 1500) {
+  if (!videoEl) return Promise.resolve(false);
+  if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      videoEl.removeEventListener('loadeddata', onReady);
+      videoEl.removeEventListener('canplay', onReady);
+      videoEl.removeEventListener('playing', onReady);
+      resolve(ok);
+    };
+    const onReady = () => {
+      if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) done(true);
+    };
+    const timer = setTimeout(() => done(videoEl.readyState >= 2 && videoEl.videoWidth > 0), timeoutMs);
+    videoEl.addEventListener('loadeddata', onReady);
+    videoEl.addEventListener('canplay', onReady);
+    videoEl.addEventListener('playing', onReady);
+  });
+}
+
+function ensureLiveCaptureAttached() {
+  const w = state.watch;
+  const v = el['watch-video'];
+  if (w.mode !== 'live-file' || !v) return;
+  if (w.captureFallbackActive) {
+    state.peers.forEach((slot) => attachLiveStreamToPeer(slot));
+    return;
+  }
+  let stream = w.liveStream;
+  if (!stream) {
+    stream = captureStreamFromVideo(v);
+    if (stream) {
+      w.liveStream = stream;
+      bindLiveStreamTrackListener(stream);
+    }
+  }
+  if (stream && stream.getTracks().some((t) => t.readyState === 'live')) {
+    state.peers.forEach((slot) => attachLiveStreamToPeer(slot));
+  } else if (v.readyState >= 2 && v.videoWidth > 0) {
+    if (!startCanvasCaptureFallback(v) && w.mode === 'live-file') {
+      w.mode = 'local-sync';
+      showToast('Live capture unavailable — switched to Synced Local mode');
+      broadcastWatchSyncNow('start');
+      renderWatchView();
+    }
+  }
 }
 
 function hideResumeBanner() {
@@ -260,14 +448,24 @@ export function stopWatchSession({ notify = true, broadcast = true } = {}) {
   const hadSession = w.mode !== 'idle';
   if (hadSession) saveProgressEntry(true);
   stopWatchTimers();
+  detachLiveStreamTrackListener();
+  stopCanvasCapture();
 
   if (w.liveStream && w.mode === 'live-screen') {
     w.liveStream.getTracks().forEach((t) => { try { t.stop(); } catch (_err) {} });
   }
   w.liveStream = null;
+  if (w.remoteStream) {
+    w.remoteStream.getTracks().forEach((t) => {
+      try { w.remoteStream.removeTrack(t); } catch (_err) {}
+    });
+  }
   w.remoteStream = null;
   w.remotePeerId = '';
   w.remotePeerName = '';
+  w.remoteMode = '';
+  w.hasRemoteFrames = false;
+  w.lastStreamReqAt = 0;
 
   state.peers.forEach((slot) => clearStreamTracksOnPeer(slot));
 
@@ -327,9 +525,27 @@ export async function startLiveVideoFileShare(file) {
     state.watch.paused = true;
   }
 
+  // Wait briefly for the first decoded frame so captureStream() yields live video/audio tracks
+  await waitForVideoReady(v, 1500);
+  if (state.watch.mode !== 'live-file' || state.watch.localUrl !== url) return;
+
   const stream = captureStreamFromVideo(v);
-  if (!stream) {
-    // Graceful fallback on browsers without video.captureStream() (e.g. older iOS Safari)
+  if (stream) {
+    state.watch.liveStream = stream;
+    bindLiveStreamTrackListener(stream);
+    if (stream.getTracks().some((t) => t.readyState === 'live')) {
+      state.peers.forEach((slot) => attachLiveStreamToPeer(slot));
+    } else if (v.readyState >= 2 && v.videoWidth > 0) {
+      setTimeout(() => {
+        if (state.watch.mode !== 'live-file' || state.watch.captureFallbackActive || state.watch.liveStream !== stream) return;
+        const hasVideo = stream.getVideoTracks().some((t) => t.readyState === 'live');
+        if (!hasVideo && v.readyState >= 2 && v.videoWidth > 0) {
+          startCanvasCaptureFallback(v);
+        }
+      }, 1500);
+    }
+  } else if (!startCanvasCaptureFallback(v)) {
+    // Graceful fallback on browsers without video.captureStream() or canvas.captureStream()
     state.watch.mode = 'local-sync';
     showToast('Live video capture not supported in this browser — switched to Synced Local mode');
     startWatchTimers();
@@ -338,8 +554,6 @@ export async function startLiveVideoFileShare(file) {
     return;
   }
 
-  state.watch.liveStream = stream;
-  state.peers.forEach((slot) => attachLiveStreamToPeer(slot));
   startWatchTimers();
   broadcastWatchSyncNow('start');
   renderWatchView();
@@ -424,28 +638,84 @@ export async function startLocalSyncedMovie(file) {
 }
 
 export function handleWatchRemoteTrack(slot, evt) {
-  if (!evt || !slot) return;
-  const stream = (evt.streams && evt.streams[0]) || new MediaStream([evt.track]);
+  if (!evt || !slot || !evt.track) return;
+  const w = state.watch;
   const v = el['watch-video'];
-  state.watch.remoteStream = stream;
-  state.watch.remotePeerId = slot.id;
-  state.watch.remotePeerName = slot.name || 'Peer';
-  if (state.watch.mode !== 'live-file' && state.watch.mode !== 'live-screen') {
-    state.watch.mode = 'receiving';
+
+  // Keep a single persistent MediaStream so separate audio & video ontrack calls never overwrite each other
+  if (!w.remoteStream || w.remotePeerId !== slot.id) {
+    w.remoteStream = new MediaStream();
+    w.hasRemoteFrames = false;
   }
+  const stream = w.remoteStream;
+
+  // Drop ended tracks of the same kind so switching videos cleanly replaces old streams
+  stream.getTracks().forEach((existing) => {
+    if (existing.kind === evt.track.kind && existing.readyState === 'ended') {
+      try { stream.removeTrack(existing); } catch (_err) {}
+    }
+  });
+
+  const existingIds = new Set(stream.getTracks().map((t) => t.id));
+  if (!existingIds.has(evt.track.id)) {
+    stream.addTrack(evt.track);
+    existingIds.add(evt.track.id);
+  }
+  if (evt.streams && evt.streams[0]) {
+    evt.streams[0].getTracks().forEach((t) => {
+      if (!existingIds.has(t.id) && t.readyState === 'live') {
+        stream.addTrack(t);
+        existingIds.add(t.id);
+      }
+    });
+  }
+
+  w.remotePeerId = slot.id;
+  w.remotePeerName = slot.name || 'Peer';
+  if (w.mode !== 'live-file' && w.mode !== 'live-screen') {
+    w.mode = 'receiving';
+  }
+  if (!w.remoteMode || w.remoteMode === 'local-sync') {
+    w.remoteMode = 'live-file';
+  }
+
   if (v) {
     v.removeAttribute('src');
-    v.srcObject = stream;
-    v.play()
-      .then(() => {
-        if (el['watch-unmute-btn']) el['watch-unmute-btn'].hidden = !v.muted;
-      })
-      .catch(() => {
-        // Fallback for autoplay policy: start muted and show one-tap Unmute
-        v.muted = true;
-        v.play().catch(() => {});
-        if (el['watch-unmute-btn']) el['watch-unmute-btn'].hidden = false;
-      });
+    if (v.srcObject !== stream) {
+      v.srcObject = stream;
+    }
+    const tryPlay = () => {
+      if (w.mode !== 'receiving' || v.srcObject !== stream) return;
+      v.play()
+        .then(() => {
+          if (el['watch-unmute-btn']) el['watch-unmute-btn'].hidden = !v.muted;
+          if (v.videoWidth > 0 && v.readyState >= 2) {
+            w.hasRemoteFrames = true;
+            syncWatchControlsUi();
+          }
+        })
+        .catch(() => {
+          // Fallback for autoplay policy: start muted and show one-tap Unmute
+          v.muted = true;
+          v.play().catch(() => {});
+          if (el['watch-unmute-btn']) el['watch-unmute-btn'].hidden = false;
+        });
+    };
+    tryPlay();
+    evt.track.onunmute = () => {
+      if (evt.track.kind === 'video' && v.videoWidth > 0 && v.readyState >= 2) {
+        w.hasRemoteFrames = true;
+      }
+      tryPlay();
+      syncWatchControlsUi();
+    };
+    evt.track.onended = () => {
+      try { stream.removeTrack(evt.track); } catch (_err) {}
+      if (evt.track.kind === 'video' && stream.getVideoTracks().every((t) => t.readyState === 'ended')) {
+        w.hasRemoteFrames = false;
+        syncWatchControlsUi();
+      }
+    };
   }
   renderWatchView();
 }
@@ -455,8 +725,11 @@ export function handleWatchSyncPacket(slot, packet) {
   const w = state.watch;
   const v = el['watch-video'];
   if (packet.kind === 'watch-state-request') {
-    if (w.mode === 'live-file' || w.mode === 'live-screen') {
-      attachLiveStreamToPeer(slot);
+    if (w.mode === 'live-file') {
+      ensureLiveCaptureAttached();
+      attachLiveStreamToPeer(slot, { forceReneg: Boolean(packet.force) });
+    } else if (w.mode === 'live-screen') {
+      attachLiveStreamToPeer(slot, { forceReneg: Boolean(packet.force) });
     }
     if (w.mode !== 'idle' && w.mode !== 'receiving') {
       safeSendJson(slot.dc, buildWatchSyncPacket('reply'));
@@ -476,6 +749,7 @@ export function handleWatchSyncPacket(slot, packet) {
   w.lastRemoteSyncAt = Date.now();
   if (packet.title) w.title = packet.title;
   if (packet.fileKey && !w.fileKey) w.fileKey = packet.fileKey;
+  if (packet.mode) w.remoteMode = packet.mode;
   if (Number.isFinite(packet.duration) && packet.duration > 0) w.duration = packet.duration;
 
   const oneWayMs = slot && Number.isFinite(slot.rttMs) ? slot.rttMs / 2 : 0;
@@ -492,6 +766,25 @@ export function handleWatchSyncPacket(slot, packet) {
     w.mode = 'receiving';
     w.remotePeerId = slot.id;
     w.remotePeerName = slot.name || packet.fromName || 'Peer';
+  }
+
+  // Clear stale remote stream if host switched to local-sync
+  if (w.mode === 'receiving' && w.remoteMode === 'local-sync') {
+    w.hasRemoteFrames = false;
+    if (v && v.srcObject) {
+      v.srcObject = null;
+    }
+  }
+
+  // Auto-request stream tracks if receiver knows a live share is active but frames haven't arrived yet
+  if (
+    w.mode === 'receiving' &&
+    (w.remoteMode === 'live-file' || w.remoteMode === 'live-screen') &&
+    !w.hasRemoteFrames &&
+    Date.now() - (w.lastStreamReqAt || 0) > 2500
+  ) {
+    w.lastStreamReqAt = Date.now();
+    safeSendJson(slot.dc, { kind: 'watch-state-request', fromId: state.selfId, force: true });
   }
 
   // Only drive local <video> playback when we have a local movie loaded (local-sync) or controlling playback
@@ -522,7 +815,11 @@ export function handleWatchSyncPacket(slot, packet) {
 
 export function onWatchPeerConnected(slot) {
   if (!slot || !isPeerSlotAlive(slot)) return;
-  if (state.watch.mode === 'live-file' || state.watch.mode === 'live-screen') {
+  if (state.watch.mode === 'live-file') {
+    ensureLiveCaptureAttached();
+    attachLiveStreamToPeer(slot);
+    safeSendJson(slot.dc, buildWatchSyncPacket('reply'));
+  } else if (state.watch.mode === 'live-screen') {
     attachLiveStreamToPeer(slot);
     safeSendJson(slot.dc, buildWatchSyncPacket('reply'));
   } else if (state.watch.mode === 'local-sync') {
@@ -537,8 +834,11 @@ export function onWatchPeerClosed(peerId) {
   if (state.watch.remotePeerId === peerId && state.watch.mode === 'receiving') {
     state.watch.remoteStream = null;
     state.watch.remotePeerId = '';
+    state.watch.hasRemoteFrames = false;
+    state.watch.remoteMode = '';
     const v = el['watch-video'];
     if (v) v.srcObject = null;
+    syncWatchControlsUi();
   }
   if (state.route.view === 'watch') updateWatchHeaderUi();
 }
@@ -552,6 +852,17 @@ export function bindWatchVideoEvents() {
     }
     syncWatchControlsUi();
   });
+  const onFrameReady = () => {
+    if (state.watch.mode === 'receiving' && v.srcObject && v.videoWidth > 0) {
+      state.watch.hasRemoteFrames = true;
+    } else if (state.watch.mode === 'live-file') {
+      ensureLiveCaptureAttached();
+    }
+    syncWatchControlsUi();
+  };
+  v.addEventListener('loadeddata', onFrameReady);
+  v.addEventListener('playing', onFrameReady);
+  v.addEventListener('resize', onFrameReady);
   v.addEventListener('timeupdate', () => {
     if (!state.watch.isSeeking && Number.isFinite(v.currentTime)) {
       state.watch.currentTime = v.currentTime;
@@ -560,6 +871,9 @@ export function bindWatchVideoEvents() {
   });
   v.addEventListener('play', () => {
     state.watch.paused = false;
+    if (state.watch.mode === 'live-file') {
+      ensureLiveCaptureAttached();
+    }
     if (!isEmitSuppressed() && isControllerMode()) {
       broadcastWatchSyncNow('play');
     }
@@ -668,14 +982,18 @@ export function toggleWatchFullscreen() {
 
 export function forceWatchSyncNow() {
   if (state.watch.mode === 'idle') {
-    broadcastWatchPacket({ kind: 'watch-state-request', fromId: state.selfId });
+    broadcastWatchPacket({ kind: 'watch-state-request', fromId: state.selfId, force: true });
     showToast('Checking connected devices for active video...');
     return;
   }
   if (state.watch.mode === 'receiving') {
-    broadcastWatchPacket({ kind: 'watch-state-request', fromId: state.selfId });
-    showToast('Requested latest playback timestamp');
+    state.watch.lastStreamReqAt = Date.now();
+    broadcastWatchPacket({ kind: 'watch-state-request', fromId: state.selfId, force: true });
+    showToast('Requested live video stream...');
     return;
+  }
+  if (state.watch.mode === 'live-file') {
+    ensureLiveCaptureAttached();
   }
   broadcastWatchSyncNow('manual');
   showToast('Synced playback with all connected devices');
@@ -728,6 +1046,31 @@ export function syncWatchControlsUi() {
   const cur = v && Number.isFinite(v.currentTime) ? v.currentTime : w.currentTime;
 
   if (el['watch-empty-overlay']) el['watch-empty-overlay'].hidden = active;
+  if (el['watch-wait-overlay']) {
+    const hasFrames = w.hasRemoteFrames || Boolean(v && v.srcObject && v.videoWidth > 0 && v.readyState >= 2);
+    const showWait = w.mode === 'receiving' && !hasFrames;
+    el['watch-wait-overlay'].hidden = !showWait;
+    if (showWait) {
+      const peerLabel = w.remotePeerName || 'Peer';
+      if (w.remoteMode === 'local-sync') {
+        if (el['watch-wait-spinner']) el['watch-wait-spinner'].hidden = true;
+        if (el['watch-wait-title']) el['watch-wait-title'].textContent = `${peerLabel} is playing ${w.title || 'a movie'}`;
+        if (el['watch-wait-text']) el['watch-wait-text'].textContent = 'Synced Local mode needs your own copy of the video file on this device.';
+        if (el['btn-watch-wait-action']) el['btn-watch-wait-action'].textContent = 'Sync Local File';
+        if (el['btn-watch-wait-local']) el['btn-watch-wait-local'].hidden = true;
+      } else {
+        if (el['watch-wait-spinner']) el['watch-wait-spinner'].hidden = false;
+        if (el['watch-wait-title']) el['watch-wait-title'].textContent = `Connecting live video from ${peerLabel}...`;
+        if (el['watch-wait-text']) {
+          el['watch-wait-text'].textContent = w.title
+            ? `Waiting for video frames for "${w.title}". If the host has not pressed Play yet, video starts once frames flow.`
+            : 'Waiting for video frames from your paired device.';
+        }
+        if (el['btn-watch-wait-action']) el['btn-watch-wait-action'].textContent = 'Retry Stream';
+        if (el['btn-watch-wait-local']) el['btn-watch-wait-local'].hidden = false;
+      }
+    }
+  }
   if (el['watch-controls']) el['watch-controls'].hidden = !active;
   if (el['btn-watch-stop']) el['btn-watch-stop'].hidden = !active;
   if (el['btn-watch-play']) {

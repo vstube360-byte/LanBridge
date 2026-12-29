@@ -123,6 +123,25 @@ export function sendSignalToPeer(toId, payload) {
     toId,
     payload,
   };
+  // Send ICE candidates and in-band renegotiation directly over the open DataChannel
+  // so offline QR/token pairs receive media tracks and candidates immediately.
+  const canSendDirect = Boolean(
+    slot && slot.connected && slot.dc && slot.dc.readyState === 'open'
+  );
+  const isDirectSignal = Boolean(
+    payload && (
+      payload.type === 'candidate' ||
+      payload.type === 'answer' ||
+      payload.mediaRenegotiate === true ||
+      payload.iceRestart === true
+    )
+  );
+  if (canSendDirect && isDirectSignal) {
+    safeSendJson(slot.dc, packet);
+    if (!payload.iceRestart) {
+      return;
+    }
+  }
   // Relay via any still-connected 3rd peer for 100% offline mesh auto-recovery
   state.peers.forEach((s) => {
     if (s.id !== toId && s.connected && s.dc && s.dc.readyState === 'open') {

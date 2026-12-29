@@ -48,6 +48,13 @@ export const state = {
     remoteStream: null,
     remotePeerId: '',
     remotePeerName: '',
+    remoteMode: '', // '' | 'live-file' | 'live-screen' | 'local-sync'
+    hasRemoteFrames: false,
+    lastStreamReqAt: 0,
+    canvasCaptureTimer: null,
+    canvasCaptureEl: null,
+    liveStreamTrackListener: null,
+    captureFallbackActive: false,
     duration: 0,
     currentTime: 0,
     paused: true,

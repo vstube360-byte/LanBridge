@@ -692,6 +692,26 @@
   gap: 10px;
   margin-top: 4px;
 }
+.watch-wait-overlay {
+  background: radial-gradient(circle at 50% 40%, rgba(255, 255, 255, 0.08), rgba(4, 4, 7, 0.94) 75%);
+  z-index: 2;
+}
+.watch-wait-spinner {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 3px solid rgba(255, 255, 255, 0.16);
+  border-top-color: var(--accent, #9ee822);
+  animation: watchSpin 0.85s linear infinite;
+}
+@keyframes watchSpin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .watch-wait-spinner {
+    animation: none;
+  }
+}
 .watch-unmute-btn {
   position: absolute;
   bottom: 14px;

@@ -173,6 +173,16 @@ export function bindEvents() {
   bindWatchVideoEvents();
   if (el['btn-watch-share-file']) el['btn-watch-share-file'].addEventListener('click', () => el['watch-live-file-input'] && el['watch-live-file-input'].click());
   if (el['btn-watch-local-file']) el['btn-watch-local-file'].addEventListener('click', () => el['watch-local-file-input'] && el['watch-local-file-input'].click());
+  if (el['btn-watch-wait-action']) {
+    el['btn-watch-wait-action'].addEventListener('click', () => {
+      if (state.watch.remoteMode === 'local-sync') {
+        if (el['watch-local-file-input']) el['watch-local-file-input'].click();
+      } else {
+        forceWatchSyncNow();
+      }
+    });
+  }
+  if (el['btn-watch-wait-local']) el['btn-watch-wait-local'].addEventListener('click', () => el['watch-local-file-input'] && el['watch-local-file-input'].click());
   if (el['btn-watch-share-screen']) el['btn-watch-share-screen'].addEventListener('click', startLiveScreenShare);
   if (el['btn-watch-stop']) el['btn-watch-stop'].addEventListener('click', () => stopWatchSession({ notify: true, broadcast: true }));
   if (el['btn-watch-sync-now']) el['btn-watch-sync-now'].addEventListener('click', forceWatchSyncNow);

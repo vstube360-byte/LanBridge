@@ -275,6 +275,16 @@
                   </div>
                 </div>
 
+                <div id="watch-wait-overlay" class="watch-empty-overlay watch-wait-overlay" hidden>
+                  <div id="watch-wait-spinner" class="watch-wait-spinner" aria-hidden="true"></div>
+                  <p id="watch-wait-title" class="watch-empty-title">Connecting live video...</p>
+                  <p id="watch-wait-text" class="watch-empty-sub">Waiting for video frames from your paired device.</p>
+                  <div class="watch-source-actions">
+                    <button type="button" id="btn-watch-wait-action" class="btn-primary btn-sm">Retry Stream</button>
+                    <button type="button" id="btn-watch-wait-local" class="btn-secondary btn-sm">Sync Local File</button>
+                  </div>
+                </div>
+
                 <button type="button" id="watch-unmute-btn" class="watch-unmute-btn" hidden>Tap to Unmute</button>
               </div>
 
