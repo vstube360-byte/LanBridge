@@ -43,6 +43,10 @@ export const state = {
     mode: 'idle', // 'idle' | 'live-file' | 'live-screen' | 'local-sync' | 'receiving'
     title: '',
     fileKey: '',
+    fileSize: 0,
+    fileMime: '',
+    localFile: null,
+    autoLoadedFromHost: false,
     localUrl: null,
     liveStream: null,
     remoteStream: null,
@@ -55,6 +59,10 @@ export const state = {
     canvasCaptureEl: null,
     liveStreamTrackListener: null,
     captureFallbackActive: false,
+    cachedFiles: new Map(), // fileKey -> File | Blob
+    peerFileStatus: new Map(), // peerId -> { fileKey, state, pct, speedBps }
+    activeSends: new Map(), // peerId -> { fileKey, seq, cancelled }
+    incomingTransfer: null, // { peerId, peerName, fileKey, name, size, transferred, pct, speedBps, lastTs, lastBytes }
     duration: 0,
     currentTime: 0,
     paused: true,

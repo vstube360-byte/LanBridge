@@ -256,6 +256,19 @@
                 <span id="watch-mode-badge" class="watch-mode-badge">Idle</span>
               </div>
 
+              <div id="watch-file-sync-bar" class="watch-file-sync-bar" hidden>
+                <div class="watch-file-sync-row">
+                  <span id="watch-file-sync-label" class="watch-file-sync-label">Checking video file on connected devices...</span>
+                  <div class="watch-file-sync-actions">
+                    <button type="button" id="btn-watch-save-copy" class="btn-secondary btn-xs" hidden>Save Copy</button>
+                    <button type="button" id="btn-watch-remove-copy" class="btn-ghost btn-xs" hidden>Remove Copy</button>
+                  </div>
+                </div>
+                <div id="watch-file-sync-track" class="progress-track watch-file-sync-track" hidden>
+                  <div id="watch-file-sync-fill" class="progress-fill" style="width: 0%"></div>
+                </div>
+              </div>
+
               <div id="watch-video-stage" class="watch-video-stage">
                 <video id="watch-video" class="watch-video" playsinline webkit-playsinline preload="metadata"></video>
 
@@ -267,7 +280,7 @@
                     </svg>
                   </div>
                   <p class="watch-empty-title">Start a movie night over Wi-Fi</p>
-                  <p class="watch-empty-sub">Stream a video or screen live, or both pick the same local file for full-quality synced playback.</p>
+                  <p class="watch-empty-sub">Pick a video once — LanBridge automatically sends a copy to paired devices so everyone plays smoothly in sync.</p>
                   <div class="watch-source-actions">
                     <button type="button" id="btn-watch-share-file" class="btn-primary btn-sm">Share Video Live</button>
                     <button type="button" id="btn-watch-share-screen" class="btn-secondary btn-sm">Share Screen</button>
@@ -279,6 +292,9 @@
                   <div id="watch-wait-spinner" class="watch-wait-spinner" aria-hidden="true"></div>
                   <p id="watch-wait-title" class="watch-empty-title">Connecting live video...</p>
                   <p id="watch-wait-text" class="watch-empty-sub">Waiting for video frames from your paired device.</p>
+                  <div id="watch-wait-progress" class="progress-track watch-wait-progress" hidden>
+                    <div id="watch-wait-progress-fill" class="progress-fill" style="width: 0%"></div>
+                  </div>
                   <div class="watch-source-actions">
                     <button type="button" id="btn-watch-wait-action" class="btn-primary btn-sm">Retry Stream</button>
                     <button type="button" id="btn-watch-wait-local" class="btn-secondary btn-sm">Sync Local File</button>

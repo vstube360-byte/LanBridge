@@ -4,6 +4,18 @@ import { state } from '../core/state.js';
 import { safeSendJson } from '../network/qr.js';
 import { getOnlinePeerCount, isPeerSlotAlive, sendSignalToPeer } from '../network/signaling.js';
 import { showToast } from '../ui/notifications.js';
+import {
+  cancelWatchFileSends,
+  ensureWatchFileOnAllPeers,
+  ensureWatchFileOnPeer,
+  handleWatchFilePacket,
+  removeCurrentWatchCopy,
+  renderWatchFileSyncUi,
+  saveCurrentWatchCopy,
+  setWatchFileReadyHandler,
+} from './watch-files.js';
+
+export { handleWatchFilePacket, removeCurrentWatchCopy, saveCurrentWatchCopy };
 
 const MAX_SAVED_MOVIES = 20;
 const SYNC_INTERVAL_MS = 2000;
@@ -126,7 +138,7 @@ function startWatchTimers() {
   stopWatchTimers();
   state.watch.syncTimer = setInterval(() => {
     const w = state.watch;
-    if (w.mode === 'idle' || w.mode === 'receiving') return;
+    if (w.mode === 'idle' || w.mode === 'receiving' || w.autoLoadedFromHost) return;
     if (getOnlinePeerCount() > 0) {
       broadcastWatchPacket(buildWatchSyncPacket('heartbeat'));
     }
@@ -466,7 +478,13 @@ export function stopWatchSession({ notify = true, broadcast = true } = {}) {
   w.remoteMode = '';
   w.hasRemoteFrames = false;
   w.lastStreamReqAt = 0;
+  w.localFile = null;
+  w.fileSize = 0;
+  w.fileMime = '';
+  w.autoLoadedFromHost = false;
+  w.incomingTransfer = null;
 
+  cancelWatchFileSends();
   state.peers.forEach((slot) => clearStreamTracksOnPeer(slot));
 
   const v = el['watch-video'];
@@ -494,6 +512,83 @@ export function stopWatchSession({ notify = true, broadcast = true } = {}) {
   if (notify && hadSession) showToast('Video share stopped');
 }
 
+function loadAutoSyncedWatchFile(blob, { fileKey, name, size, mime, slot, fromCache = false } = {}) {
+  if (!blob) return;
+  const v = el['watch-video'];
+  if (!v) return;
+  const w = state.watch;
+  const resumeAt = Math.max(0, Number(w.currentTime) || 0);
+  const shouldPlay = !w.paused;
+  const targetRate = Number.isFinite(w.playbackRate) && w.playbackRate > 0 ? w.playbackRate : 1;
+
+  detachLiveStreamTrackListener();
+  stopCanvasCapture();
+  w.liveStream = null;
+  if (w.remoteStream) {
+    w.remoteStream.getTracks().forEach((t) => {
+      try { w.remoteStream.removeTrack(t); } catch (_err) {}
+    });
+  }
+  w.remoteStream = null;
+  w.hasRemoteFrames = false;
+  clearLocalMediaUrl();
+
+  const url = URL.createObjectURL(blob);
+  w.localUrl = url;
+  w.localFile = blob;
+  w.fileKey = fileKey || makeFileKey(blob);
+  w.fileSize = size || blob.size || 0;
+  w.fileMime = mime || blob.type || 'video/mp4';
+  w.title = name || w.title || blob.name || 'Shared Video';
+  w.autoLoadedFromHost = true;
+  w.mode = 'local-sync';
+  if (slot) {
+    w.remotePeerId = slot.id;
+    w.remotePeerName = slot.name || w.remotePeerName || 'Peer';
+  }
+  if (w.fileKey) w.cachedFiles.set(w.fileKey, blob);
+
+  suppressEmit(750);
+  v.srcObject = null;
+  v.src = url;
+  v.muted = false;
+  v.playbackRate = targetRate;
+
+  const onReady = () => {
+    v.removeEventListener('loadedmetadata', onReady);
+    suppressEmit(750);
+    if (resumeAt > 0.2) {
+      try { v.currentTime = resumeAt; } catch (_err) {}
+    }
+    if (Math.abs((v.playbackRate || 1) - targetRate) > 0.01) {
+      v.playbackRate = targetRate;
+    }
+    if (shouldPlay) {
+      v.play()
+        .then(() => {
+          if (el['watch-unmute-btn']) el['watch-unmute-btn'].hidden = !v.muted;
+        })
+        .catch(() => {
+          v.muted = true;
+          v.play().catch(() => {});
+          if (el['watch-unmute-btn']) el['watch-unmute-btn'].hidden = false;
+        });
+    }
+    syncWatchControlsUi();
+  };
+  v.addEventListener('loadedmetadata', onReady);
+
+  startWatchTimers();
+  renderWatchView();
+  showToast(
+    fromCache
+      ? `Found "${w.title}" on this device — synced!`
+      : `Downloaded "${w.title}" — switched to full-quality synced playback`
+  );
+}
+
+setWatchFileReadyHandler(loadAutoSyncedWatchFile);
+
 export async function startLiveVideoFileShare(file) {
   if (!file) return;
   const v = el['watch-video'];
@@ -503,6 +598,11 @@ export async function startLiveVideoFileShare(file) {
   const url = URL.createObjectURL(file);
   const fileKey = makeFileKey(file);
   state.watch.localUrl = url;
+  state.watch.localFile = file;
+  state.watch.fileSize = file.size || 0;
+  state.watch.fileMime = file.type || 'video/mp4';
+  state.watch.autoLoadedFromHost = false;
+  state.watch.cachedFiles.set(fileKey, file);
   state.watch.mode = 'live-file';
   state.watch.title = file.name || 'Shared Video';
   state.watch.fileKey = fileKey;
@@ -547,15 +647,17 @@ export async function startLiveVideoFileShare(file) {
   } else if (!startCanvasCaptureFallback(v)) {
     // Graceful fallback on browsers without video.captureStream() or canvas.captureStream()
     state.watch.mode = 'local-sync';
-    showToast('Live video capture not supported in this browser — switched to Synced Local mode');
+    showToast('Live video capture not supported — sending video file automatically to paired devices');
     startWatchTimers();
     broadcastWatchSyncNow('start');
+    ensureWatchFileOnAllPeers();
     renderWatchView();
     return;
   }
 
   startWatchTimers();
   broadcastWatchSyncNow('start');
+  ensureWatchFileOnAllPeers();
   renderWatchView();
   showToast(getOnlinePeerCount() > 0 ? `Sharing "${state.watch.title}" live` : 'Ready — connect a device to watch live');
 }
@@ -613,6 +715,11 @@ export async function startLocalSyncedMovie(file) {
   const url = URL.createObjectURL(file);
   const fileKey = makeFileKey(file);
   state.watch.localUrl = url;
+  state.watch.localFile = file;
+  state.watch.fileSize = file.size || 0;
+  state.watch.fileMime = file.type || 'video/mp4';
+  state.watch.autoLoadedFromHost = false;
+  state.watch.cachedFiles.set(fileKey, file);
   state.watch.mode = 'local-sync';
   state.watch.title = file.name || 'Local Movie';
   state.watch.fileKey = fileKey;
@@ -633,8 +740,9 @@ export async function startLocalSyncedMovie(file) {
 
   startWatchTimers();
   broadcastWatchSyncNow('start');
+  ensureWatchFileOnAllPeers();
   renderWatchView();
-  showToast(`Loaded "${state.watch.title}" for synced playback`);
+  showToast(`Loaded "${state.watch.title}" — checking paired devices`);
 }
 
 export function handleWatchRemoteTrack(slot, evt) {
@@ -819,11 +927,13 @@ export function onWatchPeerConnected(slot) {
     ensureLiveCaptureAttached();
     attachLiveStreamToPeer(slot);
     safeSendJson(slot.dc, buildWatchSyncPacket('reply'));
+    ensureWatchFileOnPeer(slot);
   } else if (state.watch.mode === 'live-screen') {
     attachLiveStreamToPeer(slot);
     safeSendJson(slot.dc, buildWatchSyncPacket('reply'));
   } else if (state.watch.mode === 'local-sync') {
     safeSendJson(slot.dc, buildWatchSyncPacket('reply'));
+    ensureWatchFileOnPeer(slot);
   } else {
     safeSendJson(slot.dc, { kind: 'watch-state-request', fromId: state.selfId });
   }
@@ -831,6 +941,10 @@ export function onWatchPeerConnected(slot) {
 }
 
 export function onWatchPeerClosed(peerId) {
+  cancelWatchFileSends(peerId);
+  if (state.watch.incomingTransfer && state.watch.incomingTransfer.peerId === peerId) {
+    state.watch.incomingTransfer = null;
+  }
   if (state.watch.remotePeerId === peerId && state.watch.mode === 'receiving') {
     state.watch.remoteStream = null;
     state.watch.remotePeerId = '';
@@ -840,6 +954,7 @@ export function onWatchPeerClosed(peerId) {
     if (v) v.srcObject = null;
     syncWatchControlsUi();
   }
+  renderWatchFileSyncUi();
   if (state.route.view === 'watch') updateWatchHeaderUi();
 }
 
@@ -994,6 +1109,9 @@ export function forceWatchSyncNow() {
   }
   if (state.watch.mode === 'live-file') {
     ensureLiveCaptureAttached();
+    ensureWatchFileOnAllPeers();
+  } else if (state.watch.mode === 'local-sync' && !state.watch.autoLoadedFromHost) {
+    ensureWatchFileOnAllPeers();
   }
   broadcastWatchSyncNow('manual');
   showToast('Synced playback with all connected devices');
@@ -1048,14 +1166,23 @@ export function syncWatchControlsUi() {
   if (el['watch-empty-overlay']) el['watch-empty-overlay'].hidden = active;
   if (el['watch-wait-overlay']) {
     const hasFrames = w.hasRemoteFrames || Boolean(v && v.srcObject && v.videoWidth > 0 && v.readyState >= 2);
+    const inc = w.incomingTransfer;
     const showWait = w.mode === 'receiving' && !hasFrames;
     el['watch-wait-overlay'].hidden = !showWait;
     if (showWait) {
       const peerLabel = w.remotePeerName || 'Peer';
-      if (w.remoteMode === 'local-sync') {
-        if (el['watch-wait-spinner']) el['watch-wait-spinner'].hidden = true;
-        if (el['watch-wait-title']) el['watch-wait-title'].textContent = `${peerLabel} is playing ${w.title || 'a movie'}`;
-        if (el['watch-wait-text']) el['watch-wait-text'].textContent = 'Synced Local mode needs your own copy of the video file on this device.';
+      if (inc) {
+        if (el['watch-wait-spinner']) el['watch-wait-spinner'].hidden = false;
+        if (el['watch-wait-title']) el['watch-wait-title'].textContent = `Syncing "${inc.name || w.title || 'video'}" to this device...`;
+        if (el['watch-wait-text']) {
+          el['watch-wait-text'].textContent = `${inc.pct}% received from ${inc.peerName || peerLabel} — playback starts automatically once ready.`;
+        }
+        if (el['btn-watch-wait-action']) el['btn-watch-wait-action'].textContent = 'Sync Now';
+        if (el['btn-watch-wait-local']) el['btn-watch-wait-local'].hidden = false;
+      } else if (w.remoteMode === 'local-sync') {
+        if (el['watch-wait-spinner']) el['watch-wait-spinner'].hidden = false;
+        if (el['watch-wait-title']) el['watch-wait-title'].textContent = `${peerLabel} is sharing ${w.title || 'a movie'}`;
+        if (el['watch-wait-text']) el['watch-wait-text'].textContent = 'Waiting for automatic video transfer to start — or pick your own local copy below.';
         if (el['btn-watch-wait-action']) el['btn-watch-wait-action'].textContent = 'Sync Local File';
         if (el['btn-watch-wait-local']) el['btn-watch-wait-local'].hidden = true;
       } else {
@@ -1151,6 +1278,7 @@ export function renderWatchProgressList() {
 export function renderWatchView() {
   updateWatchHeaderUi();
   syncWatchControlsUi();
+  renderWatchFileSyncUi();
   renderWatchProgressList();
   updateWatchNavBadge();
 }

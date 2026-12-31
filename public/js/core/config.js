@@ -78,6 +78,7 @@ export const PRECACHE_URLS = [
   '/js/network/room.js',
   '/js/features/devices.js',
   '/js/features/watch.js',
+  '/js/features/watch-files.js',
   '/js/features/chat.js',
   '/js/features/transfers.js',
   '/js/features/search.js',

@@ -7,7 +7,7 @@ import { applyDirectAnswerCode, applyPairingCode, closeDirectQrModal, generateIn
 import { drawPipCanvasFrame, hideMiniplayer, isInSystemPip, setAlwaysOnScreen, showMiniplayer, startKeepAliveAudio, startKeepAliveHeartbeat, stopKeepAliveAudio, stopKeepAliveHeartbeat, syncMiniplayerUi, toggleSystemPip } from './features/keepalive.js';
 import { closeSearchModal, openSearchModal, renderSearchResults } from './features/search.js';
 import { enqueueFilesToSend, renderTransfersDashboard } from './features/transfers.js';
-import { applyWatchResume, bindWatchVideoEvents, dismissWatchResume, forceWatchSyncNow, seekWatchBy, seekWatchToPercent, setWatchPlaybackRate, startLiveScreenShare, startLiveVideoFileShare, startLocalSyncedMovie, stopWatchSession, toggleWatchFullscreen, toggleWatchMute, toggleWatchPlayPause, unmuteWatchVideo } from './features/watch.js';
+import { applyWatchResume, bindWatchVideoEvents, dismissWatchResume, forceWatchSyncNow, removeCurrentWatchCopy, saveCurrentWatchCopy, seekWatchBy, seekWatchToPercent, setWatchPlaybackRate, startLiveScreenShare, startLiveVideoFileShare, startLocalSyncedMovie, stopWatchSession, toggleWatchFullscreen, toggleWatchMute, toggleWatchPlayPause, unmuteWatchVideo } from './features/watch.js';
 import { decodeQrFromImageFile, downloadCanvasAsPng, startCameraScanner, stopCameraScanner, stopDevicesScanner } from './network/qr.js';
 import { leaveAndForgetRoom } from './network/room.js';
 import { pollPairMailboxesNow, probeAllPeersNow } from './network/signaling.js';
@@ -175,7 +175,7 @@ export function bindEvents() {
   if (el['btn-watch-local-file']) el['btn-watch-local-file'].addEventListener('click', () => el['watch-local-file-input'] && el['watch-local-file-input'].click());
   if (el['btn-watch-wait-action']) {
     el['btn-watch-wait-action'].addEventListener('click', () => {
-      if (state.watch.remoteMode === 'local-sync') {
+      if (state.watch.remoteMode === 'local-sync' && !state.watch.incomingTransfer) {
         if (el['watch-local-file-input']) el['watch-local-file-input'].click();
       } else {
         forceWatchSyncNow();
@@ -183,6 +183,8 @@ export function bindEvents() {
     });
   }
   if (el['btn-watch-wait-local']) el['btn-watch-wait-local'].addEventListener('click', () => el['watch-local-file-input'] && el['watch-local-file-input'].click());
+  if (el['btn-watch-save-copy']) el['btn-watch-save-copy'].addEventListener('click', saveCurrentWatchCopy);
+  if (el['btn-watch-remove-copy']) el['btn-watch-remove-copy'].addEventListener('click', removeCurrentWatchCopy);
   if (el['btn-watch-share-screen']) el['btn-watch-share-screen'].addEventListener('click', startLiveScreenShare);
   if (el['btn-watch-stop']) el['btn-watch-stop'].addEventListener('click', () => stopWatchSession({ notify: true, broadcast: true }));
   if (el['btn-watch-sync-now']) el['btn-watch-sync-now'].addEventListener('click', forceWatchSyncNow);

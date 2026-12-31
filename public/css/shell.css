@@ -696,6 +696,49 @@
   background: radial-gradient(circle at 50% 40%, rgba(255, 255, 255, 0.08), rgba(4, 4, 7, 0.94) 75%);
   z-index: 2;
 }
+.watch-file-sync-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-tertiary, rgba(255, 255, 255, 0.05));
+  border: 1px solid var(--border-subtle);
+}
+.watch-file-sync-bar.is-ready {
+  border-color: rgba(34, 197, 94, 0.35);
+}
+.watch-file-sync-bar.is-error {
+  border-color: rgba(239, 68, 68, 0.4);
+}
+.watch-file-sync-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.watch-file-sync-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.watch-file-sync-bar.is-ready .watch-file-sync-label {
+  color: #4ade80;
+}
+.watch-file-sync-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.watch-file-sync-track {
+  height: 5px;
+}
+.watch-wait-progress {
+  width: min(320px, 85%);
+  height: 6px;
+}
 .watch-wait-spinner {
   width: 34px;
   height: 34px;

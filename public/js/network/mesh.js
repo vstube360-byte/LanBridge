@@ -5,7 +5,7 @@ import { addMessage, applyReactionLocal, insertMessageObject, renderMessages, re
 import { renderDevicesView, resetPeopleQrPanels } from '../features/devices.js';
 import { releaseWakeLock, requestWakeLock, startKeepAliveAudio, startKeepAliveHeartbeat, stopKeepAliveAudio } from '../features/keepalive.js';
 import { handleIncomingFileChunk, handleIncomingFileEnd, handleIncomingFileStart, renderTransfersPeersStrip } from '../features/transfers.js';
-import { flushPendingWatchRenegotiation, handleWatchRemoteTrack, handleWatchSyncPacket, onWatchPeerClosed, onWatchPeerConnected } from '../features/watch.js';
+import { flushPendingWatchRenegotiation, handleWatchFilePacket, handleWatchRemoteTrack, handleWatchSyncPacket, onWatchPeerClosed, onWatchPeerConnected } from '../features/watch.js';
 import { configureDataChannelBuffers, safeSendJson } from './qr.js';
 import { attachPeerConnectionMonitors, clearPeerDisconnectTimer, clearPeerReconnect, ensureKnownPeer, generatePairKey, getOnlinePeerCount, handlePairSignalMessage, isPeerSlotAlive, reconcileDiscoveredPeers, refreshConnectionStatus, refreshPeerUi, scheduleAutoReconnect, sendSignalToPeer, updateHeroHealthIndicator, updatePeerHealthDom } from './signaling.js';
 import { onCodePeerConnected } from './shortcode.js';
@@ -451,6 +451,17 @@ export function wireMeshDataChannel(slot, dc) {
     if (packet.kind === 'file-end') { handleIncomingFileEnd(slot, packet); return; }
     if (packet.kind === 'watch-sync' || packet.kind === 'watch-state-request' || packet.kind === 'watch-stop') {
       handleWatchSyncPacket(slot, packet);
+      return;
+    }
+    if (
+      packet.kind === 'watch-file-check' ||
+      packet.kind === 'watch-file-have' ||
+      packet.kind === 'watch-file-need' ||
+      packet.kind === 'watch-file-start' ||
+      packet.kind === 'watch-file-end' ||
+      packet.kind === 'watch-file-cancel'
+    ) {
+      handleWatchFilePacket(slot, packet);
       return;
     }
 

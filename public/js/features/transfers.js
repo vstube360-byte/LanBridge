@@ -409,16 +409,20 @@ export function handleIncomingFileStart(fromSlot, packet) {
 
 export function handleIncomingFileChunk(fromSlot, seq, payload) {
   const rec = fromSlot.incomingFiles.get(seq);
-  if (!rec || rec.msg.failed || rec.writeFailed || rec.aborted) return;
+  if (!rec || (rec.msg && rec.msg.failed) || rec.writeFailed || rec.aborted) return;
   const copy = new Uint8Array(payload.byteLength);
   copy.set(payload);
   rec.receivedPacketCount++;
   rec.receivedBytes += copy.byteLength;
   rec.coalesceParts.push(copy);
   rec.coalesceBytes += copy.byteLength;
-  rec.msg.transferred = rec.receivedBytes;
-  if (rec.receivedPacketCount === 1) updateFileProgressInDom(rec.msg);
-  else scheduleFileProgressUpdate(rec.msg);
+  if (rec.isWatchFile) {
+    if (typeof rec.onProgress === 'function') rec.onProgress(rec);
+  } else if (rec.msg) {
+    rec.msg.transferred = rec.receivedBytes;
+    if (rec.receivedPacketCount === 1) updateFileProgressInDom(rec.msg);
+    else scheduleFileProgressUpdate(rec.msg);
+  }
   if (rec.coalesceBytes >= STORAGE_BLOCK_BYTES) {
     queueCoalescedBlockFlush(rec);
   }
